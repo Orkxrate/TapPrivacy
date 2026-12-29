@@ -43,7 +43,7 @@ fun main() {
     check(!PrivateServiceParser.looksLikeServiceResult("La tua spedizione arriva domani", false), "looks altra posta no"); n++
     check(PrivateServiceParser.looksLikeServiceResult("qualsiasi", true), "looks app whooming"); n++
     eq(BuildInfo.CHANNEL_MARKER, "privacy-channel:beta", "marker")
-    eq(BuildInfo.VERSION_LABEL, "0.6.2-beta vc20", "label vc20 beta")
+    eq(BuildInfo.VERSION_LABEL, "0.6.3-beta vc21", "label vc21 beta")
     check(!ThemeChromePolicy.resolveDark("light", true), "tema chiaro vince sistema scuro"); n++
     check(ThemeChromePolicy.resolveDark("dark", false), "tema scuro vince sistema chiaro"); n++
     check(ThemeChromePolicy.resolveDark("system", true), "tema sistema segue notte"); n++

@@ -49,14 +49,14 @@ object PrivilegedExec {
             Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED -> BackendState.READY
             else -> BackendState.NOT_GRANTED
         }
-    } catch (e: Exception) { BackendState.NOT_RUNNING }
+    } catch (e: Throwable) { BackendState.NOT_RUNNING }
 
     fun shizukuInstalled(ctx: Context): Boolean = try {
         ctx.packageManager.getPackageInfo("moe.shizuku.privileged.api", 0); true
-    } catch (e: Exception) { false }
+    } catch (e: Throwable) { false }
 
     fun requestShizukuPermission(code: Int = 1001) {
-        try { Shizuku.requestPermission(code) } catch (e: Exception) { }
+        try { Shizuku.requestPermission(code) } catch (e: Throwable) { }
     }
 
     fun rootBinaryPresent(): Boolean =
@@ -1303,7 +1303,10 @@ class PrivacySwitchService : Service() {
             } else {
                 startForeground(77, notif)
             }
-        } catch (e: Exception) { }
+        } catch (e: Throwable) {
+            // Mai FGSDidNotStart crash: se startForeground fallisce, fermati.
+            running = false; handler.removeCallbacks(loop); stopSelf()
+        }
     }
 
     companion object {
@@ -1321,7 +1324,7 @@ class PrivacySwitchService : Service() {
                 } else {
                     ctx.stopService(Intent(ctx, PrivacySwitchService::class.java))
                 }
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
             }
         }
     }

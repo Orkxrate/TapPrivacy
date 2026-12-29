@@ -45,7 +45,7 @@ object ThemeChromePolicy {
 object BuildInfo {
     const val CHANNEL = "beta"
     const val CHANNEL_MARKER = "privacy-channel:beta"
-    const val VERSION_LABEL = "0.6.2-beta vc20"
+    const val VERSION_LABEL = "0.6.3-beta vc21"
 }
 
 /** Gli switch sensore agiscono subito; la conferma resta solo per il ripristino completo. */

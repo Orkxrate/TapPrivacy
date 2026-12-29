@@ -15,8 +15,8 @@ JAVAC="$JAVA_HOME/bin/javac"; JAR="$JAVA_HOME/bin/jar"
 KOTLINC="${KOTLINC:-${KOTLIN_HOME:+$KOTLIN_HOME/bin/kotlinc}}"
 KOTLINC="${KOTLINC:-$(command -v kotlinc || true)}"
 [ -n "$KOTLINC" ] || { echo "kotlinc non trovato: imposta KOTLIN_HOME" >&2; exit 1; }
-VERSION_CODE="${VERSION_CODE:-20}"
-VERSION_NAME="${VERSION_NAME:-0.6.2-beta}"
+VERSION_CODE="${VERSION_CODE:-21}"
+VERSION_NAME="${VERSION_NAME:-0.6.3-beta}"
 OUT="${OUT_APK:-$SCRIPT_DIR/TapPrivacy-$VERSION_NAME-vc$VERSION_CODE.apk}"
 export PATH="$JAVA_HOME/bin:$PATH"
 grep -q 'android.permission.INTERNET' "$SCRIPT_DIR/app/src/main/AndroidManifest.xml" && { echo "INTERNET vietato" >&2; exit 1; } || true

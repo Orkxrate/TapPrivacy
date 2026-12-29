@@ -14,24 +14,24 @@ object Store {
         try {
             (p.getString(k, "") ?: "").split("\n").map { it.trim().take(500) }
                 .filter { it.isNotEmpty() }.take(5000)
-        } catch (e: Exception) { emptyList() }
+        } catch (e: Throwable) { emptyList() }
 
     private fun bool(p: android.content.SharedPreferences, k: String, def: Boolean): Boolean =
-        try { p.getBoolean(k, def) } catch (e: Exception) { def }
+        try { p.getBoolean(k, def) } catch (e: Throwable) { def }
     private fun int(p: android.content.SharedPreferences, k: String, def: Int): Int =
-        try { p.getInt(k, def) } catch (e: Exception) { def }
+        try { p.getInt(k, def) } catch (e: Throwable) { def }
     private fun long(p: android.content.SharedPreferences, k: String, def: Long): Long =
-        try { p.getLong(k, def) } catch (e: Exception) { def }
+        try { p.getLong(k, def) } catch (e: Throwable) { def }
     private fun str(p: android.content.SharedPreferences, k: String, def: String = ""): String =
-        try { p.getString(k, def) ?: def } catch (e: Exception) { def }
+        try { p.getString(k, def) ?: def } catch (e: Throwable) { def }
 
-    fun theme(ctx: Context): String = prefs(ctx).getString("theme", "system") ?: "system"
+    fun theme(ctx: Context): String = str(prefs(ctx), "theme", "system")
     fun setTheme(ctx: Context, v: String) = prefs(ctx).edit().putString("theme", v).commit()
     fun notifyBlocked(ctx: Context): Boolean = bool(prefs(ctx), "notifyBlocked", true)
     fun setNotifyBlocked(ctx: Context, v: Boolean) = prefs(ctx).edit().putBoolean("notifyBlocked", v).commit()
 
     fun log(ctx: Context): List<LogEntry> {
-        val raw = prefs(ctx).getString("log", "[]") ?: "[]"
+        val raw = str(prefs(ctx), "log", "[]")
         val out = mutableListOf<LogEntry>()
         try {
             val arr = JSONArray(raw)
@@ -39,7 +39,7 @@ object Store {
                 val o = arr.getJSONObject(i)
                 out.add(LogEntry(o.optLong("t"), o.optString("n"), o.optString("a"), o.optString("r"), o.optString("c"), o.optBoolean("test"), o.optString("k", "call"), o.optString("p"), o.optString("id")))
             }
-        } catch (e: Exception) { }
+        } catch (e: Throwable) { }
         return out
     }
 
@@ -71,7 +71,7 @@ object Store {
     fun loadPrivacy(ctx: Context): PrivacyConfig = synchronized(lock) {
         val p = prefs(ctx)
         val backend = try { PrivBackend.valueOf(p.getString("privBackend", "AUTO") ?: "AUTO") }
-            catch (e: Exception) { PrivBackend.AUTO }
+            catch (e: Throwable) { PrivBackend.AUTO }
         fun parseRules(key: String): List<PrivacyRule> {
             val out = mutableListOf<PrivacyRule>()
             try {
@@ -86,7 +86,7 @@ object Store {
                         exceptionNav = o.optBoolean("excNav", true)
                     ))
                 }
-            } catch (e: Exception) { }
+            } catch (e: Throwable) { }
             return PrivacyRules.dedupeRules(out)
         }
         return PrivacyConfig(
@@ -151,7 +151,7 @@ object Store {
 
     fun privacyGlobalOpen(ctx: Context): Set<PrivPerm> =
         list(prefs(ctx), "privGlobalOpen").mapNotNull {
-            try { PrivPerm.valueOf(it) } catch (e: Exception) { null }
+            try { PrivPerm.valueOf(it) } catch (e: Throwable) { null }
         }.toSet()
 
     fun savePrivacyGlobalOpen(ctx: Context, perms: Set<PrivPerm>) =
@@ -161,7 +161,7 @@ object Store {
         val out = mutableMapOf<PrivPerm, Long>()
         list(prefs(ctx), "privGlobalPending").forEach { line ->
             val perm = try { PrivPerm.valueOf(line.substringBeforeLast(":", "")) }
-                catch (e: Exception) { null }
+                catch (e: Throwable) { null }
             val time = line.substringAfterLast(":", "").toLongOrNull()
             if (perm != null && time != null) out[perm] = time
         }
@@ -178,7 +178,7 @@ object Store {
         val out = mutableMapOf<PrivPerm, Boolean?>()
         list(prefs(ctx), "privSystemState").forEach { line ->
             val perm = try { PrivPerm.valueOf(line.substringBefore("=", "")) }
-                catch (e: Exception) { null }
+                catch (e: Throwable) { null }
             if (perm != null) out[perm] = when (line.substringAfter("=", "?")) {
                 "1" -> true; "0" -> false; else -> null
             }
@@ -186,9 +186,9 @@ object Store {
         return out
     }
     fun privacySystemCheckedAt(ctx: Context): Long =
-        try { prefs(ctx).getLong("privSystemCheckedAt", 0L) } catch (e: Exception) { 0L }
+        try { prefs(ctx).getLong("privSystemCheckedAt", 0L) } catch (e: Throwable) { 0L }
     fun privacySystemError(ctx: Context): String =
-        try { prefs(ctx).getString("privSystemError", "") ?: "" } catch (e: Exception) { "" }
+        try { prefs(ctx).getString("privSystemError", "") ?: "" } catch (e: Throwable) { "" }
     fun savePrivacySystemState(ctx: Context, state: Map<PrivPerm, Boolean?>, error: String = "") =
         prefs(ctx).edit()
             .putString("privSystemState", state.entries.joinToString("\n") {
@@ -198,7 +198,7 @@ object Store {
             .putString("privSystemError", error.take(500))
             .commit()
     fun privacyToggleTestResult(ctx: Context): String =
-        try { prefs(ctx).getString("privToggleTest", "") ?: "" } catch (e: Exception) { "" }
+        try { prefs(ctx).getString("privToggleTest", "") ?: "" } catch (e: Throwable) { "" }
     fun savePrivacyToggleTestResult(ctx: Context, text: String) =
         prefs(ctx).edit().putString("privToggleTest", text.take(4000)).commit()
 
@@ -208,7 +208,7 @@ object Store {
         val out = mutableMapOf<PrivPerm, Boolean?>()
         raw.lines().forEach { line ->
             val perm = try { PrivPerm.valueOf(line.substringBefore("=", "")) }
-                catch (e: Exception) { null }
+                catch (e: Throwable) { null }
             if (perm != null) out[perm] = when (line.substringAfter("=", "?")) {
                 "1" -> true; "0" -> false; else -> null
             }
@@ -267,7 +267,7 @@ object Store {
     fun privacySystemSnapshot(ctx: Context): PrivacySystemSnapshot? {
         val raw = str(prefs(ctx), "privSystemSnapshot")
         if (raw.isBlank()) return null
-        return try { PrivacySnapshotCodec.decode(raw) } catch (e: Exception) { null }
+        return try { PrivacySnapshotCodec.decode(raw) } catch (e: Throwable) { null }
     }
 
     fun savePrivacySystemSnapshot(ctx: Context, snapshot: PrivacySystemSnapshot): Boolean =
@@ -319,7 +319,7 @@ object Store {
     // --- Filtro chiamate semplice ---
     fun loadCalls(ctx: Context): CallConfig {
         val p = prefs(ctx)
-        fun act(k: String, def: CallAction) = try { CallAction.valueOf(p.getString(k, def.name) ?: def.name) } catch (e: Exception) { def }
+        fun act(k: String, def: CallAction) = try { CallAction.valueOf(p.getString(k, def.name) ?: def.name) } catch (e: Throwable) { def }
         return CallConfig(
             enabled = bool(p, "callEnabled", true),
             unknownAction = act("callUnknown", CallAction.SILENCE),
@@ -361,12 +361,12 @@ object Store {
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
                 val action = try { CallAction.valueOf(o.optString("action", "SILENCE")) }
-                    catch (e: Exception) { CallAction.SILENCE }
+                    catch (e: Throwable) { CallAction.SILENCE }
                 rules.add(AppCallRule(
                     pkg = o.optString("pkg"), label = o.optString("label"),
                     action = action, contactsPass = o.optBoolean("contactsPass", true)))
             }
-        } catch (e: Exception) { }
+        } catch (e: Throwable) { }
         return AppCallConfig(
             enabled = bool(p, "appCallEnabled", false),
             rules = AppCallRules.dedupe(rules))
@@ -383,12 +383,12 @@ object Store {
             .commit()
     }
     /** Installazione nuova = nessuna preferenza salvata prima di vc17. */
-    fun isFreshInstall(ctx: Context): Boolean = prefs(ctx).all.isEmpty()
+    fun isFreshInstall(ctx: Context): Boolean = try { prefs(ctx).all.isEmpty() } catch (e: Throwable) { false }
     fun firstRunWarnSeen(ctx: Context): Boolean = bool(prefs(ctx), "firstRunWarnSeen", false)
     fun setFirstRunWarnSeen(ctx: Context) =
         prefs(ctx).edit().putBoolean("firstRunWarnSeen", true).commit()
-    fun language(ctx: Context): String = prefs(ctx).getString("language", "auto") ?: "auto"
+    fun language(ctx: Context): String = str(prefs(ctx), "language", "auto")
     fun setLanguage(ctx: Context, v: String) = prefs(ctx).edit().putString("language", v).commit()
-    fun iconMode(ctx: Context): String = prefs(ctx).getString("iconMode", "static") ?: "static"
+    fun iconMode(ctx: Context): String = str(prefs(ctx), "iconMode", "static")
     fun setIconMode(ctx: Context, v: String) = prefs(ctx).edit().putString("iconMode", v).commit()
 }

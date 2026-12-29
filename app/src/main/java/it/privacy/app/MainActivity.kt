@@ -401,6 +401,31 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        try { createUi(savedInstanceState) } catch (e: Throwable) { showStartupFallback(e) }
+    }
+    private fun showStartupFallback(e: Throwable) {
+        try {
+            val box = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL; setPadding(dp(24), dp(48), dp(24), dp(24))
+                setBackgroundColor(Color.rgb(18, 22, 21))
+            }
+            box.addView(TextView(this).apply {
+                text = "Tap Privacy"; textSize = 26f; typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.WHITE)
+            })
+            box.addView(TextView(this).apply {
+                text = "Avvio protetto: qualcosa non è partito, ma l'app non deve crashare.\n\n" +
+                    (e.message ?: e.javaClass.simpleName)
+                textSize = 16f; setTextColor(Color.rgb(220, 230, 225)); setPadding(0, dp(16), 0, dp(16))
+            })
+            box.addView(Button(this).apply {
+                text = "Riprova"; isAllCaps = false
+                setOnClickListener { recreate() }
+            })
+            setContentView(box)
+        } catch (ignored: Throwable) { }
+    }
+    private fun createUi(savedInstanceState: Bundle?) {
         // Prima di qualsiasi scrittura: installazione nuova o aggiornamento?
         firstInstallCandidate = Store.isFreshInstall(this)
         if (!firstInstallCandidate && !Store.firstRunWarnSeen(this))
@@ -459,15 +484,20 @@ class MainActivity : Activity() {
     }
 
     override fun onResume() {
-        super.onResume(); refreshLanguage(); refreshTheme()
-        // Vc7: se servizio ucciso da Android, risincronizza a ogni apertura.
-        PrivacySwitchService.sync(this)
-        render()
-        activityResumed = true
-        maybeShowFirstRunWarn()
-        preloadApps()
-        handler.removeCallbacks(liveSensorLoop)
-        handler.post(liveSensorLoop)
+        super.onResume()
+        try {
+            refreshLanguage(); refreshTheme()
+            // Vc7: se servizio ucciso da Android, risincronizza a ogni apertura.
+            try { PrivacySwitchService.sync(this) } catch (e: Throwable) { }
+            render()
+            activityResumed = true
+            try { maybeShowFirstRunWarn() } catch (e: Throwable) { }
+            try { preloadApps() } catch (e: Throwable) { }
+            handler.removeCallbacks(liveSensorLoop)
+            handler.post(liveSensorLoop)
+        } catch (e: Throwable) {
+            if (!::body.isInitialized) showStartupFallback(e)
+        }
     }
 
     override fun onPause() {
@@ -756,9 +786,17 @@ class MainActivity : Activity() {
                 }
             })
         }
-        when (tab) {
-            "home" -> renderHome(); "app" -> renderApps(); "calls" -> renderCalls()
-            "log" -> renderLog(); else -> renderMore()
+        try {
+            when (tab) {
+                "home" -> renderHome(); "app" -> renderApps(); "calls" -> renderCalls()
+                "log" -> renderLog(); else -> renderMore()
+            }
+        } catch (e: Throwable) {
+            body.addView(card().apply {
+                addView(title(t("Sezione non caricata", "Section failed to load")))
+                addView(sub((e.message ?: e.javaClass.simpleName) +
+                    t("\nTocca un'altra sezione o riapri Tap Privacy.", "\nTap another section or reopen Tap Privacy.")))
+            })
         }
         if (firstRender || pendingTabDirection != 0) {
             val direction = if (firstRender) 0 else pendingTabDirection
