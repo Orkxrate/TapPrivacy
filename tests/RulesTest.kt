@@ -1,0 +1,251 @@
+package it.privacy.app
+fun check(cond: Boolean, msg: String) { if (!cond) throw AssertionError(msg) }
+fun main() {
+    var n = 0
+    fun eq(a: Any?, b: Any?, msg: String) { check(a == b, "$msg: $a != $b"); n++ }
+    // chiamate semplici
+    eq(CallRules.normalize("333 123 4567"), "+393331234567", "nazionale")
+    eq(CallRules.normalize("0039 3331234567"), "+393331234567", "0039")
+    eq(CallRules.normalize("private"), "", "privato")
+    eq(CallRules.normalize(null), "", "null privato")
+    val cfg = CallConfig(filtered = listOf("Mario|+393331111111"), allowed = listOf("+393332222222"))
+    eq(CallRules.decide(cfg, "112", false, true).action, CallAction.PASS, "emergenza")
+    eq(CallRules.decide(cfg, "+393331111111", true, true).action, CallAction.BLOCK, "singolo filtrato vince contatto")
+    eq(CallRules.decide(cfg, "3332222222", false, true).action, CallAction.PASS, "eccezione")
+    eq(CallRules.decide(cfg, null, false, true).action, CallAction.BLOCK, "privato blocca")
+    eq(CallRules.decide(cfg.copy(privateAction = CallAction.SILENCE), "anonymous", false, true).action, CallAction.SILENCE, "privato silenzia")
+    eq(CallRules.decide(cfg, "+393339998877", false, true).action, CallAction.SILENCE, "sconosciuto")
+    eq(CallRules.decide(cfg, "+393339998877", true, true).action, CallAction.PASS, "contatto")
+    eq(CallRules.decide(cfg, "+393339998877", false, false).action, CallAction.PASS, "rubrica ignota non filtra")
+    eq(CallRules.decide(cfg.copy(enabled = false), null, false, true).action, CallAction.PASS, "spento")
+    check(CallRules.PRIVATE_HONEST.contains("non rivelano"), "onestà privato"); n++
+    val (f, a) = CallRules.moveTo(cfg.filtered, cfg.allowed, "+393332222222")
+    check(f.any { CallRules.normalize(CallRules.entryNumber(it)) == "+393332222222" } && a.isEmpty(), "move liste"); n++
+    // privacy setup/toggle/snapshot base
+    eq(PrivacySetup.state(PrivBackend.AUTO, true, true, true, false, null), PrivacySetupState.READY_SHIZUKU, "shizuku pronto")
+    eq(PrivacySetup.state(PrivBackend.AUTO, true, false, false, false, null), PrivacySetupState.SHIZUKU_NOT_RUNNING, "shizuku fermo")
+    eq(PrivacySetup.state(PrivBackend.ROOT, false, false, false, true, null), PrivacySetupState.ROOT_NOT_VERIFIED, "root da verificare")
+    eq(PrivacySetup.state(PrivBackend.ROOT, false, false, false, true, true), PrivacySetupState.READY_ROOT, "root pronto")
+    check(PrivacyRules.isCommandable("com.example.app"), "pkg ok"); n++
+    check(!PrivacyRules.isCommandable("it.privacy.app"), "noi protetti"); n++
+    check(PrivacyRules.commandFor("com.example.app", PrivPerm.CAMERA, false) != null, "cmd whitelist"); n++
+    check(PrivacyRules.commandFor("it.privacy.app", PrivPerm.CAMERA, false) == null, "cmd protetto null"); n++
+    // parser servizio numero privato
+    eq(PrivateServiceParser.parse("Whooming: chiamata anonima da +39 333 123 4567 il 29/12/2026 alle 17:40")?.number,
+        "+393331234567", "parser whooming")
+    eq(PrivateServiceParser.parse("Whooming: chiamata anonima da +39 333 123 4567 il 29/12/2026 alle 17:40")?.timeText,
+        "29/12/2026 alle 17:40", "parser orario")
+    eq(PrivateServiceParser.parse("Numero chiamante: 3331234567")?.number, "+393331234567", "parser nazionale")
+    eq(PrivateServiceParser.parse("Deviazione su occupato **67*0694802015# attiva")?.number, null, "parser esclude servizio")
+    eq(PrivateServiceParser.parse("Chiamata anonima: +39333123XXXX")?.masked, true, "parser mascherato")
+    eq(PrivateServiceParser.parse("Riunione domani alle 10:30, porta 12")?.number, null, "parser niente falsi")
+    check(PrivateServiceParser.looksLikeServiceResult("Whooming numero privato", false), "looks whooming"); n++
+    check(!PrivateServiceParser.looksLikeServiceResult("La tua spedizione arriva domani", false), "looks altra posta no"); n++
+    check(PrivateServiceParser.looksLikeServiceResult("qualsiasi", true), "looks app whooming"); n++
+    eq(BuildInfo.CHANNEL_MARKER, "privacy-channel:beta", "marker")
+    eq(BuildInfo.VERSION_LABEL, "0.6.2-beta vc20", "label vc20 beta")
+    check(!ThemeChromePolicy.resolveDark("light", true), "tema chiaro vince sistema scuro"); n++
+    check(ThemeChromePolicy.resolveDark("dark", false), "tema scuro vince sistema chiaro"); n++
+    check(ThemeChromePolicy.resolveDark("system", true), "tema sistema segue notte"); n++
+    check(!ThemeChromePolicy.resolveDark("system", false), "tema sistema segue giorno"); n++
+    check(ThemeChromePolicy.darkIconsOn(0xFFF7FAF8.toInt()), "icone scure su bg chiaro Monet"); n++
+    check(!ThemeChromePolicy.darkIconsOn(0xFF121615.toInt()), "icone chiare su bg scuro Monet"); n++
+    check(ThemeChromePolicy.darkIconsOn(0xFFFFFFFF.toInt()), "icone scure su surface chiara sheet"); n++
+    check(!ThemeChromePolicy.darkIconsOn(0xFF222826.toInt()), "icone chiare su surface scura sheet"); n++
+    check(ThemeChromePolicy.lightBars(false) && !ThemeChromePolicy.lightBars(true), "light bars solo tema chiaro"); n++
+    check(!ChosenAppsPolicy.START_EXPANDED && ChosenAppsPolicy.MAX_VISIBLE == 40, "app scelte compatte richiuse"); n++
+    eq(PrivacyRules.filterChosenRules(listOf(
+        PrivacyRule("com.example.maps", "Maps", location = true),
+        PrivacyRule("com.example.cam", "Foto", camera = true)), "maps").map { it.pkg },
+        listOf("com.example.maps"), "cerca app scelte nome")
+    eq(PrivacyRules.filterChosenRules(listOf(
+        PrivacyRule("com.example.maps", "Maps", location = true)), "posizione").size,
+        1, "cerca app scelte sensore")
+    check(UiSheetPolicy.CUSTOM_BOTTOM_SHEET, "dialoghi bottom sheet custom"); n++
+    check(UiLayoutPolicy.BUTTON_MIN_HEIGHT_DP >= 48 && UiLayoutPolicy.ROW_BUTTON_MIN_HEIGHT_DP >= 52, "tasti interi non tagliati touch sicuro"); n++
+    check(UiLayoutPolicy.HOME_ESSENTIAL_ONLY && UiLayoutPolicy.RESTORE_DIAGNOSIS_ONLY_IN_MORE, "Home essenziale ripristino solo Altro"); n++
+    eq(UiSheetPolicy.CORNER_RADIUS_DP, 28, "sheet rounded")
+    eq(UiSheetPolicy.ACTION_MIN_HEIGHT_DP, 52, "tasti sheet eleganti")
+    eq(MotionPolicy.durationMs(220, 1f), 220L, "motion normale")
+    eq(MotionPolicy.durationMs(220, 0f), 0L, "riduci movimento durata")
+    eq(MotionPolicy.translationDp(18, 0f), 0, "riduci movimento spostamento")
+    eq(MotionPolicy.staggerMs(3, 1f), 84L, "stagger liste")
+    eq(MotionPolicy.staggerMs(99, 1f), 140L, "stagger limitato")
+    check(MotionPolicy.hapticAllowed(true) && !MotionPolicy.hapticAllowed(false), "haptic sistema"); n++
+    check(!SensorSwitchPolicy.requiresConfirmation(fullRestore = false), "switch sensore diretto senza conferma"); n++
+    check(SensorSwitchPolicy.requiresConfirmation(fullRestore = true), "conferma solo ripristino completo"); n++
+    check(!SensorSwitchPolicy.showCancelDialog(error = false, fullRestore = false), "niente annulla switch riuscito"); n++
+    check(SensorSwitchPolicy.showCancelDialog(error = true, fullRestore = false), "annulla su errore switch"); n++
+    check(SensorSwitchPolicy.showCancelDialog(error = false, fullRestore = true), "annulla ripristino completo"); n++
+    check(!SensorSwitchPolicy.targetOpen(selected = true), "switch selezionato spegne sensore"); n++
+    check(SensorSwitchPolicy.targetOpen(selected = false), "switch deselezionato riaccende sensore"); n++
+    eq(SensorSwitchPolicy.MANUAL_DELAY_MS, 0L, "manuale senza ritardo")
+    eq(SensorSwitchPolicy.pendingKey(true), "turning_off", "ottimistico spengo")
+    eq(SensorSwitchPolicy.pendingKey(false), "turning_on", "ottimistico accendo")
+    eq(PrivacyRules.globalCommands(PrivPerm.LOCATION, true, 0),
+        listOf("cmd location set-location-enabled true --user 0"), "posizione OFF riaccende")
+    eq(PrivacyRules.globalCommands(PrivPerm.LOCATION, false, 0),
+        listOf("cmd location set-location-enabled false --user 0"), "posizione ON spegne")
+    eq(SensorStateDisplay.key(false), "off_verified", "stato spento verificato")
+    eq(SensorStateDisplay.key(true), "on", "stato acceso")
+    eq(SensorStateDisplay.key(null), "unknown", "stato non leggibile")
+    eq(SensorStateDisplay.icon(false), "✓", "icona spento verificato")
+    eq(SensorStateDisplay.icon(true), "●", "icona acceso")
+    eq(SensorStateDisplay.icon(null), "?", "icona non leggibile")
+    val choices = PrivacyRules.prepareAppChoices(listOf(
+        PrivacyAppChoice("com.example.user", "Foto Mia"),
+        PrivacyAppChoice("com.android.settings", "Impostazioni", system = true),
+        PrivacyAppChoice("com.google.android.gms", "Servizi Google", system = true)
+    ), setOf("com.example.user"))
+    eq(choices.size, 3, "mostra anche sistema protette")
+    check(choices.first { it.pkg == "com.android.settings" }.system, "flag sistema"); n++
+    eq(PrivacyRules.filterAppChoices(choices, "settings").map { it.pkg }, listOf("com.android.settings"), "cerca package")
+    eq(PrivacyRules.filterAppChoices(choices, "foto").map { it.pkg }, listOf("com.example.user"), "cerca nome")
+    eq(PrivacyRules.filterAppChoices(choices, "sistema").size, 2, "cerca sistema")
+    // parser dumpsys varianti Pixel/POCO/ROM
+    val human = "Sensor Privacy Service:\n All sensor privacy: false\n User 0:\n  Individual sensor privacy:\n   Sensor: 1, enabled: false\n   Sensor: 2, enabled: true"
+    eq(PrivacyRules.parseSensorPrivacyDump(PrivPerm.MICROPHONE, human), true, "human mic aperto")
+    eq(PrivacyRules.parseSensorPrivacyDump(PrivPerm.CAMERA, human), false, "human camera spenta")
+    val proto = "SENSOR PRIVACY MANAGER STATE (dumpsys sensor_privacy) { is_enabled=false individual_enabled_sensor={ sensor=1 is_enabled=true } }"
+    eq(PrivacyRules.parseSensorPrivacyDump(PrivPerm.MICROPHONE, proto), false, "proto mic spento")
+    eq(PrivacyRules.parseSensorPrivacyDump(PrivPerm.CAMERA, proto), true, "proto camera aperta assente")
+    val camel = "User: 0\n sensor: MICROPHONE, isEnabled: 1\n sensor: CAMERA, state: DISABLED"
+    eq(PrivacyRules.parseSensorPrivacyDump(PrivPerm.MICROPHONE, camel), false, "camel mic")
+    eq(PrivacyRules.parseSensorPrivacyDump(PrivPerm.CAMERA, camel), true, "state disabled camera aperta")
+    eq(PrivacyRules.parseSensorPrivacyDump(PrivPerm.CAMERA, "garbage"), null, "garbage ignoto")
+    eq(PrivacyRules.parseGlobalOpen(PrivPerm.MICROPHONE, "true"), false, "is-enabled true spento")
+    eq(PrivacyRules.parseGlobalOpen(PrivPerm.CAMERA, "0"), true, "is-enabled 0 aperto")
+    check(PrivacyRules.globalQueryCommands(PrivPerm.CAMERA, 0).size == 3, "query varianti camera senza numeriche"); n++
+    check(PrivacyRules.globalCommands(PrivPerm.CAMERA, false, 0) == listOf("cmd sensor_privacy enable 0 camera"), "comando camera solo nome"); n++
+    check(PrivacyRules.globalCommands(PrivPerm.MICROPHONE, true, 0) == listOf("cmd sensor_privacy disable 0 microphone"), "comando mic solo nome"); n++
+    // Campione reale log Stefano SDK37: entry sensor=1/2 con state_type.
+    val stefanoClosed = "SENSOR PRIVACY MANAGER STATE (dumpsys sensor_privacy)\nstorage_implementation=com.android.server.sensorprivacy.SensorPrivacyStateControllerImpl\nusers={\nuser_id=0\nsensors=[\nsensor=1\ntoggles=[\ntoggle_type=1\nstate_type=1\nlast_change=123\n]\nsensor=2\ntoggles=[\ntoggle_type=1\nstate_type=1\nlast_change=124\n]\n]\n}"
+    eq(PrivacyRules.parseSensorPrivacyDump(PrivPerm.MICROPHONE, stefanoClosed), false, "Stefano state_type1 mic spento")
+    eq(PrivacyRules.parseSensorPrivacyDump(PrivPerm.CAMERA, stefanoClosed), false, "Stefano state_type1 camera spenta")
+    val stefanoOpen = stefanoClosed.replace("state_type=1", "state_type=2")
+    eq(PrivacyRules.parseSensorPrivacyDump(PrivPerm.MICROPHONE, stefanoOpen), true, "Stefano state_type2 mic aperto")
+    eq(PrivacyRules.parseSensorPrivacyDump(PrivPerm.CAMERA, stefanoOpen), true, "Stefano state_type2 camera aperta")
+    val stefanoTruncated = "SENSOR PRIVACY MANAGER STATE (dumpsys sensor_privacy)\nstorage_implementation=com.android.server.sensorprivacy.SensorPrivacyStateControllerImpl\nusers={\nuser_id=0\nsensors=[\nsensor=1\nsensor=2"
+    eq(PrivacyRules.parseSensorPrivacyDump(PrivPerm.MICROPHONE, stefanoTruncated), null, "presenza senza state ignoto mic")
+    eq(PrivacyRules.parseSensorPrivacyDump(PrivPerm.CAMERA, stefanoTruncated), null, "presenza senza state ignoto camera")
+    check(PrivacyRules.sanitizeDiagnosis(stefanoClosed).contains("state_type=1"), "diagnosi include state_type"); n++
+    check(!PrivacyRules.sanitizeDiagnosis("Sensor: 2 enabled: true\nuser@example.com").contains("@"), "diagnosi sanitizzata"); n++
+    val globalCfg = PrivacyConfig(enabled = true, confirmed = true, globalConfirmed = true)
+    val phoneDesired = PrivacyRules.globalDesired(globalCfg,
+        mapOf("com.google.android.dialer" to setOf(PrivPerm.CAMERA, PrivPerm.MICROPHONE, PrivPerm.LOCATION)),
+        "com.google.android.dialer", false, null, emptySet(),
+        setOf("com.google.android.dialer"), emptySet())
+    check(phoneDesired.grants.isEmpty(), "mai grant per-app Telefono"); n++
+    eq(phoneDesired.sensors.keys, setOf(PrivPerm.MICROPHONE), "Telefono default solo microfono")
+    val unchosen = PrivacyRules.globalDesired(globalCfg,
+        mapOf("com.example.app" to setOf(PrivPerm.CAMERA, PrivPerm.MICROPHONE, PrivPerm.LOCATION)),
+        "com.example.app", false, null, emptySet(), emptySet(), emptySet())
+    check(unchosen.sensors.isEmpty(), "app non scelta non richiama"); n++
+    val chosenCfg = globalCfg.copy(rules = listOf(
+        PrivacyRule("com.example.app", "App", camera = true, location = true)))
+    val chosenDesired = PrivacyRules.globalDesired(chosenCfg,
+        mapOf("com.example.app" to setOf(PrivPerm.CAMERA, PrivPerm.MICROPHONE, PrivPerm.LOCATION)),
+        "com.example.app", false, null, emptySet(), emptySet(), emptySet())
+    eq(chosenDesired.sensors.keys, setOf(PrivPerm.CAMERA, PrivPerm.LOCATION), "app scelta sensori utente")
+    val excCfg = chosenCfg.copy(exceptions = listOf(PrivacyRule("com.example.app", "App", camera = true)))
+    val excDesired = PrivacyRules.globalDesired(excCfg,
+        mapOf("com.example.app" to setOf(PrivPerm.MICROPHONE, PrivPerm.CAMERA, PrivPerm.LOCATION)),
+        "com.example.app", false, null, emptySet(), emptySet(), emptySet())
+    check(PrivPerm.CAMERA !in excDesired.sensors && PrivPerm.LOCATION in excDesired.sensors, "eccezione solo toggle"); n++
+    val callDesired = PrivacyRules.globalDesired(globalCfg, emptyMap(), null, true,
+        "com.google.android.dialer", emptySet(), setOf("com.google.android.dialer"), emptySet())
+    eq(callDesired.sensors.keys, setOf(PrivPerm.MICROPHONE), "chiamata priorita solo microfono")
+    eq(AutomationPolicy.openingOrder(setOf(PrivPerm.LOCATION, PrivPerm.CAMERA, PrivPerm.MICROPHONE)),
+        listOf(PrivPerm.MICROPHONE, PrivPerm.CAMERA, PrivPerm.LOCATION), "ordine apertura mic prima")
+    check(AutomationPolicy.SERVICE_TICK_MS == 250L && AutomationPolicy.HOME_LIVE_REFRESH_MS == 350L, "tempi vc9 rapidi/live"); n++
+    check(PrivacyRules.sanitizeRule(PrivacyRule("com.google.android.dialer", "Telefono", microphone = true)) != null, "Telefono non protetta esclusa"); n++
+    val backup = PrivacySystemSnapshot(
+        createdAt = 123L, complete = true,
+        global = mapOf(PrivPerm.CAMERA to false, PrivPerm.MICROPHONE to false, PrivPerm.LOCATION to true),
+        entries = listOf(PrivacySnapshotEntry("com.example.app", "App", PrivPerm.CAMERA,
+            "perm:android.permission.CAMERA=1;op:CAMERA=0")),
+        rules = listOf(PrivacyRule("com.example.maps", "Maps", location = true)))
+    val encodedBackup = PrivacySnapshotCodec.encode(backup, 456L)
+    check(encodedBackup.contains("\"app\":\"TapPrivacy\""), "backup app TapPrivacy"); n++
+    eq(PrivacySnapshotCodec.decode(encodedBackup).rules.map { it.pkg },
+        listOf("com.example.maps"), "backup snapshot roundtrip regole")
+    eq(PrivacySnapshotCodec.decode(encodedBackup.replace("\"app\":\"TapPrivacy\"", "\"app\":\"Privacy\"")).entries.size,
+        backup.entries.size, "backup legacy Privacy accettato")
+    eq(PrivacySnapshotCodec.decode(encodedBackup.replace("\"app\":\"TapPrivacy\"", "\"app\":\"FiltroSpam\"")).entries.size,
+        1, "backup legacy accettato")
+    check(try {
+        PrivacySnapshotCodec.decode(encodedBackup.replace("Maps", "Haxx")); false
+    } catch (e: IllegalArgumentException) { true }, "backup checksum manomissione"); n++
+    eq(I18n.resolve("es", "it"), "es", "lingua salvata")
+    eq(I18n.resolve("auto", "de"), "de", "lingua sistema")
+    eq(I18n.resolve("auto", "ja"), "en", "fallback lingua")
+    eq(I18n.text("fr", "Sensori", "Sensors"), "Capteurs", "i18n fr")
+    eq(I18n.text("pt", "Sensori", "Sensors"), "Sensores", "i18n pt")
+    eq(I18n.text("de", "X", "Frase non tradotta"), "Frase non tradotta", "i18n fallback en")
+    eq(SupportLinks.EMAIL, "app.krylo@gmail.com", "supporto email")
+    check(SupportLinks.DONATE_URL.startsWith("https://revolut.me/"), "donate revolut"); n++
+    check(!SupportLinks.bugBody("vc18", null).contains("Diagnosi"), "bug senza diagnosi"); n++
+    check(SupportLinks.bugBody("vc18", "diag").contains("diag"), "bug con consenso"); n++
+    eq(IconPolicy.normalize("dynamic"), "dynamic", "icona dinamica")
+    eq(IconPolicy.normalize("boh"), "static", "icona fallback statica")
+    eq(IconPolicy.aliasFor("dynamic"), ".IconDynamic", "alias dinamica")
+    check(UiLayoutPolicy.BUTTON_MIN_HEIGHT_DP in 48..52, "tasti eleganti touch sicuro"); n++
+    check(UiLayoutPolicy.ROW_BUTTON_MIN_HEIGHT_DP in 52..56, "pills affiancate non cicciolone"); n++
+    check(UiLayoutPolicy.NAV_MIN_HEIGHT_DP >= 48 && UiLayoutPolicy.INPUT_MIN_HEIGHT_DP >= 48,
+        "nav/input touch sicuro"); n++
+    check(AppCatalogPolicy.PRELOAD_ON_START && AppCatalogPolicy.PAGE_SIZE == 40, "catalogo preload pagina limitata"); n++
+    eq(AppCatalogPolicy.pageCount(81), 3, "catalogo pagine")
+    eq(RegisterPolicy.visibleCount(95, 1), 30, "registro prima pagina")
+    eq(RegisterPolicy.visibleCount(95, 2), 60, "registro seconda pagina")
+    check(RegisterPolicy.hasMore(95, 3) && !RegisterPolicy.hasMore(95, 4), "registro mostra altre"); n++
+    eq(RegisterPolicy.filter(listOf(
+        LogEntry(1, "+393331111111", "BLOCK", "singolo", "Mario"),
+        LogEntry(2, "+393332222222", "PASS", "contatto", "Luca")), "mario").size,
+        1, "registro cerca contatto")
+    eq(RegisterPolicy.filter(listOf(
+        LogEntry(1, "privato", "BLOCK", "privato", "", isTest = true)), "prova").size,
+        1, "registro cerca prova")
+    check(MotionPolicy.animateListItem(0) && MotionPolicy.animateListItem(11) &&
+        !MotionPolicy.animateListItem(12), "animazioni lista limitate anti-jank"); n++
+    eq(I18n.resolve("auto", listOf("ja-JP", "fr-FR")), "fr", "lingua sistema prima supportata")
+    eq(I18n.resolve("auto", listOf("ja", "ko")), "en", "lingua sistema non supportata inglese")
+    eq(I18n.resolve("auto", "pt-BR"), "pt", "lingua sistema variante regione")
+    eq(I18n.resolve("de-DE", "it"), "de", "lingua manuale normalizzata")
+    eq(I18n.text("es", "Lingua sistema", "System language"), "Idioma del sistema", "i18n lingua sistema es")
+    eq(I18n.text("de", "Mostra altre", "Show more"), "Mehr anzeigen", "i18n mostra altre de")
+
+    // Chiamate app: gate metadati, niente messaggi, contatti/eccezioni.
+    check(AppCallRules.metadataLooksLikeCall("call", false, "messages"), "appcall categoria call"); n++
+    check(AppCallRules.metadataLooksLikeCall("msg", true, "messages"), "appcall fullscreen"); n++
+    check(AppCallRules.metadataLooksLikeCall("msg", false, "voip_incoming"), "appcall canale voip"); n++
+    check(!AppCallRules.metadataLooksLikeCall("msg", false, "messages"), "appcall messaggio ignorato metadati"); n++
+    check(AppCallRules.isIncomingCallText("Mario", "Chiamata vocale in arrivo"), "appcall incoming it"); n++
+    check(AppCallRules.isIncomingCallText("Mario", "Incoming video call"), "appcall incoming en"); n++
+    check(!AppCallRules.isIncomingCallText("Mario", "Chiamata persa"), "appcall missed esclusa"); n++
+    check(!AppCallRules.isIncomingCallText("Mario", "Chiamata in corso"), "appcall ongoing esclusa"); n++
+    val waRule = AppCallRule("com.whatsapp", "WhatsApp", CallAction.BLOCK, contactsPass = true)
+    val waCfg = AppCallConfig(enabled = true, rules = listOf(waRule))
+    eq(AppCallRules.decide(waCfg, waRule, "Mario Rossi", true, emptyList(), emptyList()).action,
+        CallAction.PASS, "appcall contatto passa")
+    eq(AppCallRules.decide(waCfg, waRule, "Mario Rossi", true, listOf("Mario Rossi"), emptyList()).action,
+        CallAction.BLOCK, "appcall filtrato vince contatto")
+    eq(AppCallRules.decide(waCfg, waRule, "Sconosciuto", false, emptyList(), listOf("Sconosciuto")).action,
+        CallAction.PASS, "appcall eccezione passa")
+    eq(AppCallRules.decide(waCfg, waRule, "+393331234567", false, emptyList(), emptyList()).action,
+        CallAction.BLOCK, "appcall sconosciuto blocca notifica")
+    eq(AppCallRules.decide(waCfg.copy(enabled = false), waRule, "X", false, emptyList(), emptyList()).action,
+        CallAction.PASS, "appcall spento passa")
+    check(AppCallRules.HONEST_LIMIT.contains("non è un rifiuto telefonico vero"), "appcall limite onesto"); n++
+    eq(AppCallRules.dedupe(listOf(waRule, waRule,
+        AppCallRule("it.privacy.app", "Tap Privacy"))).size, 1, "appcall dedupe/no self")
+    eq(I18n.text("es", "Chiamate app", "App calls"), "Llamadas de apps", "i18n chiamate app es")
+    check(FirstRunPolicy.shouldShow(seen = false) && !FirstRunPolicy.shouldShow(seen = true),
+        "prima apertura avviso una volta"); n++
+    check(!FirstRunPolicy.shouldShow(seen = false, freshInstall = false),
+        "aggiornamento warn mai"); n++
+    check(FirstRunPolicy.privacyNeedsRootOrShizuku() && !FirstRunPolicy.callsNeedRootOrShizuku(),
+        "privacy root/shizuku chiamate senza"); n++
+    check(!FirstRunPolicy.blocksApp(), "prima apertura non blocca app"); n++
+    eq(I18n.text("es", "Continua senza", "Continue without"), "Continuar sin", "i18n continua senza es")
+    println("TEST OK $n")
+}

@@ -1,0 +1,21 @@
+# Mai segreti nel repo
+.env
+*.env
+config/.env
+*credentials*
+*secret*
+*.pem
+*.key
+*.keystore
+*.jks
+password*.txt
+id_rsa*
+# Build/output
+build/
+.gradle/
+*.apk
+*.aab
+# Log/dump/backup
+*.log
+*.dump
+*backup*.zip
