@@ -23,6 +23,10 @@ object I18n {
     // [es, fr, de, pt]
     private val TABLE: Map<String, List<String>> = mapOf(
         "Cancel" to listOf("Cancelar", "Annuler", "Abbrechen", "Cancelar"),
+        "Hide active notification" to listOf("Ocultar notificación activa", "Masquer la notification active", "Aktive Benachrichtigung ausblenden", "Ocultar notificação ativa"),
+        "Service stays active. Android may show it minimized in silent notifications." to listOf("El servicio sigue activo. Android puede mostrarla minimizada en notificaciones silenciosas.", "Le service reste actif. Android peut l'afficher réduite dans les notifications silencieuses.", "Der Dienst bleibt aktiv. Android kann sie minimiert bei stummen Benachrichtigungen zeigen.", "O serviço continua ativo. O Android pode mostrá-la minimizada nas notificações silenciosas."),
+        "Tap Privacy is on" to listOf("Tap Privacy activo", "Tap Privacy actif", "Tap Privacy aktiv", "Tap Privacy ativo"),
+        "Sensors off · only your chosen apps" to listOf("Sensores apagados · solo tus apps elegidas", "Capteurs éteints · seulement tes applis choisies", "Sensoren aus · nur deine gewählten Apps", "Sensores desligados · só as tuas apps escolhidas"),
         "Off, verified" to listOf("Apagado, verificado", "Éteint, vérifié", "Aus, geprüft", "Desligado, verificado"),
         "On" to listOf("Encendido", "Allumé", "An", "Ligado"),
         "Can't read it" to listOf("No puedo leerlo", "Lecture impossible", "Nicht lesbar", "Não consigo ler"),
@@ -154,6 +158,15 @@ object I18n {
         "With Shizuku (no root)" to listOf("Con Shizuku (sin root)", "Avec Shizuku (sans root)", "Mit Shizuku (ohne Root)", "Com Shizuku (sem root)"),
         "With root (KernelSU)" to listOf("Con root (KernelSU)", "Avec root (KernelSU)", "Mit Root (KernelSU)", "Com root (KernelSU)"),
         "Then" to listOf("Después", "Ensuite", "Dann", "Depois"),
+        "Updates" to listOf("Actualizaciones", "Mises à jour", "Updates", "Atualizações"),
+        "Automatic update check" to listOf("Comprobación automática", "Vérification automatique", "Automatische Update-Prüfung", "Verificação automática"),
+        "Check for updates now" to listOf("Buscar actualizaciones", "Vérifier les mises à jour", "Jetzt nach Updates suchen", "Verificar atualizações"),
+        "Checking for updates…" to listOf("Buscando actualizaciones…", "Vérification…", "Suche nach Updates…", "A verificar atualizações…"),
+        "Update available" to listOf("Actualización disponible", "Mise à jour disponible", "Update verfügbar", "Atualização disponível"),
+        "Download and install" to listOf("Descargar e instalar", "Télécharger et installer", "Herunterladen und installieren", "Transferir e instalar"),
+        "Later" to listOf("Más tarde", "Plus tard", "Später", "Mais tarde"),
+        "Downloading update…" to listOf("Descargando actualización…", "Téléchargement…", "Update wird geladen…", "A transferir atualização…"),
+        "Open GitHub" to listOf("Abrir GitHub", "Ouvrir GitHub", "GitHub öffnen", "Abrir GitHub"),
         "App call" to listOf("Llamada de app", "Appel d'app", "App-Anruf", "Chamada de app"),
     )
 }

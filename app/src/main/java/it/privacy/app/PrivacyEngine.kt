@@ -22,6 +22,7 @@ import android.app.AppOpsManager
 import android.telecom.TelecomManager
 import rikka.shizuku.Shizuku
 import java.io.File
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
@@ -42,6 +43,8 @@ object PrivilegedExec {
     @Volatile private var dumpCacheAt: Long = 0L
     @Volatile private var dumpCacheBackend: PrivBackend? = null
     @Volatile private var dumpCacheResult: Pair<Int, String>? = null
+
+    fun clearDumpCache() { dumpCacheAt = 0L; dumpCacheBackend = null; dumpCacheResult = null }
 
     fun shizukuState(): BackendState = try {
         when {
@@ -269,62 +272,49 @@ object PrivacyEngine {
         } catch (e: Exception) { false }
     }
 
-    private var fgCachePkg: String? = null
-    private var fgCacheSince: Long = 0L
+    private val fgTracker = ForegroundTracker()
     private var fgLastScan: Long = 0L
-    private var fgLastEventTs: Long = 0L
 
     fun foregroundPackage(ctx: Context): String? {
         return try {
-            val pm = ctx.getSystemService(PowerManager::class.java)
-            if (pm != null && !pm.isInteractive) {
-                // Schermo spento: nessuna app in primo piano per i permessi.
-                fgCachePkg = null
-                return null
-            }
-            val usm = ctx.getSystemService(UsageStatsManager::class.java) ?: return fgCachePkg
+            val usm = ctx.getSystemService(UsageStatsManager::class.java)
+                ?: return fgTracker.currentAt(System.currentTimeMillis())
             val now = System.currentTimeMillis()
-            // Prima scansione 24h, poi incrementale: un'app aperta da ore
-            // resta in primo piano finché non arriva pause/stop.
-            val from = if (fgLastScan == 0L) now - 24L * 3600 * 1000 else fgLastScan - 1000
+            // Prima scansione 24h, poi incrementale con overlap: il tracker
+            // per activity regge replay e transizioni interne (WhatsApp
+            // chat/vocale, Telefono squillo/chiamata) senza perdere fg.
+            val from = if (fgLastScan == 0L) now - 24L * 3600 * 1000 else fgLastScan - 5000
             val events = usm.queryEvents(from, now)
             val event = UsageEvents.Event()
             while (events.hasNextEvent()) {
                 events.getNextEvent(event)
-                if (event.timeStamp <= fgLastEventTs) continue
-                if (event.eventType == UsageEvents.Event.ACTIVITY_RESUMED ||
-                    event.eventType == UsageEvents.Event.ACTIVITY_PAUSED || event.eventType == 23) {
-                    fgLastEventTs = event.timeStamp
-                }
+                val pkg = event.packageName ?: continue
                 when (event.eventType) {
-                    UsageEvents.Event.ACTIVITY_RESUMED -> {
-                        if (event.timeStamp >= fgCacheSince) {
-                            fgCachePkg = event.packageName
-                            fgCacheSince = event.timeStamp
-                        }
-                    }
-                    UsageEvents.Event.ACTIVITY_PAUSED, 23 -> { // 23 = ACTIVITY_STOPPED
-                        if (event.packageName == fgCachePkg && event.timeStamp >= fgCacheSince) {
-                            fgCachePkg = null
-                            fgCacheSince = event.timeStamp
-                        }
-                    }
+                    UsageEvents.Event.ACTIVITY_RESUMED ->
+                        fgTracker.onResumed(pkg, event.className ?: pkg, event.timeStamp)
+                    UsageEvents.Event.ACTIVITY_PAUSED, 23 -> // 23 = ACTIVITY_STOPPED
+                        fgTracker.onPaused(pkg, event.className ?: pkg, event.timeStamp)
                 }
             }
             fgLastScan = now
-            fgCachePkg
-        } catch (e: Throwable) { fgCachePkg }
+            val pm = ctx.getSystemService(PowerManager::class.java)
+            // Schermo spento: nessun fg per i sensori, ma tracker NON
+            // distrutto: alla chiamata in arrivo il fg serve subito dopo.
+            if (pm != null && !pm.isInteractive) null else fgTracker.currentAt(now)
+        } catch (e: Throwable) { fgTracker.currentAt(System.currentTimeMillis()) }
     }
 
     fun callActive(ctx: Context): Boolean {
+        // Vc28: squillo = chiamata. Telecom isInCall puo essere falso
+        // mentre squilla e il dialer puo stare sotto SystemUI/lockscreen:
+        // senza questo il microfono si apriva solo dopo la risposta.
         try {
             val tm = ctx.getSystemService(TelecomManager::class.java)
             if (Build.VERSION.SDK_INT >= 31 && tm != null && tm.isInCall) return true
         } catch (e: Throwable) { }
         return try {
             val am = ctx.getSystemService(AudioManager::class.java)
-            am != null && (am.mode == AudioManager.MODE_IN_CALL ||
-                am.mode == AudioManager.MODE_IN_COMMUNICATION)
+            am != null && AutomationPolicy.callAudioActive(am.mode)
         } catch (e: Exception) { false }
     }
 
@@ -334,6 +324,7 @@ object PrivacyEngine {
     private val failCount = mutableMapOf<GrantKey, Int>()
     private val globalFailNextAt = mutableMapOf<PrivPerm, Long>()
     private val globalFailCount = mutableMapOf<PrivPerm, Int>()
+    private val lastOpenAttemptAt = mutableMapOf<PrivPerm, Long>()
     @Volatile var lastBackendProblem: String = ""
         private set
     @Volatile var lastDesiredSensors: Map<PrivPerm, String> = emptyMap()
@@ -345,6 +336,9 @@ object PrivacyEngine {
     @Volatile var toggleTestRunning: Boolean = false
         private set
     @Volatile private var lastSystemCheckAt: Long = 0L
+    @Volatile private var tickBusySince: Long = 0L
+    @Volatile private var lastAuditAt: Long = 0L
+    @Volatile private var lastSnapshotRetryAt: Long = 0L
     private var noOpenCache: Set<String> = emptySet()
     private var noOpenCacheAt: Long = 0L
     private var actualCache: Set<GrantKey> = emptySet()
@@ -390,7 +384,15 @@ object PrivacyEngine {
     private var declaredCache: Map<String, Set<PrivPerm>> = emptyMap()
     private var declaredCacheAt: Long = 0L
 
-    private fun declaredForPackage(ctx: Context, pkg: String): Set<PrivPerm> = try {
+    private val declaredPkgCache = mutableMapOf<String, Pair<Long, Set<PrivPerm>>>()
+    private fun declaredForPackage(ctx: Context, pkg: String): Set<PrivPerm> {
+        val nowMs = System.currentTimeMillis()
+        declaredPkgCache[pkg]?.let { (at, v) -> if (nowMs - at < 5 * 60_000L) return v }
+        val v = declaredForPackageUncached(ctx, pkg)
+        declaredPkgCache[pkg] = nowMs to v
+        return v
+    }
+    private fun declaredForPackageUncached(ctx: Context, pkg: String): Set<PrivPerm> = try {
         @Suppress("DEPRECATION")
         val requested = ctx.packageManager
             .getPackageInfo(pkg, PackageManager.GET_PERMISSIONS)
@@ -557,19 +559,15 @@ object PrivacyEngine {
 
     private fun applyGlobalVerified(
         ctx: Context, backend: PrivBackend, perm: PrivPerm, open: Boolean, reason: String,
-        knownOpen: Boolean? = null
-    ): Boolean {
+        knownOpen: Boolean? = null, force: Boolean = false
+    ): Boolean = synchronized(manualLocks[perm]!!) {
         val now = System.currentTimeMillis()
-        if ((globalFailNextAt[perm] ?: 0L) > now) return false
-        // Vc13 apertura rapida: stato sistema appena verificato e già
-        // giusto = nessun altro comando/query prima che l'app chieda.
-        if (lastSystemState[perm] == open && now - lastSystemCheckAt < 5_000L) {
-            globalFailNextAt.remove(perm); globalFailCount.remove(perm)
-            return true
-        }
+        if (!force && (globalFailNextAt[perm] ?: 0L) > now) return@synchronized false
+        // Vc27: mai early-return da cache se lettura fresca dice diverso:
+        // sistema riacceso fuori da Tap Privacy restava acceso.
         if (knownOpen == open) {
             globalFailNextAt.remove(perm); globalFailCount.remove(perm)
-            return true
+            return@synchronized true
         }
         val result = PrivilegedExec.applyGlobalDetailed(ctx, backend, perm, open, knownOpen)
         if (result.ok) {
@@ -582,7 +580,8 @@ object PrivacyEngine {
             globalFailCount[perm] = n
             // Backoff corto vc12: chiusura non verificata va ritentata
             // presto, non dopo 30s-10min come vc11.
-            val backoff = listOf(5_000L, 15_000L, 30_000L, 60_000L, 120_000L)[minOf(n - 1, 4)]
+            val backoff = if (open) AutomationPolicy.openBackoffMs(n)
+                else listOf(2_000L, 5_000L, 10_000L, 15_000L)[minOf(n - 1, 3)]
             globalFailNextAt[perm] = now + backoff
             if (n <= 2) logGlobal(ctx, perm, open,
                 "FALLITO toggle globale NON verificato (${backend.label}): ${result.error}. " +
@@ -590,7 +589,7 @@ object PrivacyEngine {
                     "nessun permesso app toccato, riprovo tra ${backoff / 1000}s",
                 backend)
         }
-        return result.ok
+        result.ok
     }
 
     private fun logGlobal(ctx: Context, perm: PrivPerm, open: Boolean, reason: String, backend: PrivBackend) {
@@ -753,7 +752,13 @@ object PrivacyEngine {
      */
     fun tick(ctx: Context) {
         if (toggleTestRunning) return
+        // Vc27 watchdog: tick bloccato (Shizuku lento/morto) non deve
+        // fermare per sempre la reconciliation con notifica presente.
+        if (tickBusy.get() && AutomationPolicy.tickStale(tickBusySince, System.currentTimeMillis())) {
+            tickBusy.set(false)
+        }
         if (!tickBusy.compareAndSet(false, true)) return
+        tickBusySince = System.currentTimeMillis()
         try {
             val config = Store.loadPrivacy(ctx)
             val backend = PrivilegedExec.status(ctx, config).active
@@ -789,14 +794,20 @@ object PrivacyEngine {
             if (dialer != null) declared[dialer] = declaredForPackage(ctx, dialer)
             // Snapshot solo toggle globali prima prima modifica.
             var snapshot = ensureSystemSnapshot(ctx, backend, config, declared)
+            var snapshotProblem = ""
             if (!snapshot.legacy && !snapshot.isCompleteNow) {
-                snapshot = captureCompleteSnapshot(ctx, backend, config, declared)
-                if (!snapshot.isCompleteNow) {
-                    lastBackendProblem = "Toggle globale non leggibile su questo telefono: " +
-                        snapshot.unknownGlobals.joinToString(", ") { it.label } +
-                        ". Limite dichiarato, nessun fallback permessi e nessuna modifica."
-                    return
+                // Vc27: snapshot incompleto NON blocca più ogni tick.
+                // Prima: return permanente, sistema riacceso restava acceso.
+                // Riprova snapshot al massimo ogni 60s, reconciliation continua.
+                val snapNow = System.currentTimeMillis()
+                if (snapNow - lastSnapshotRetryAt >= 60_000L) {
+                    lastSnapshotRetryAt = snapNow
+                    snapshot = captureCompleteSnapshot(ctx, backend, config, declared)
                 }
+                if (!snapshot.isCompleteNow) snapshotProblem =
+                    "Copia di sicurezza incompleta: " +
+                    snapshot.unknownGlobals.joinToString(", ") { it.label } +
+                    " non leggibile. Sensori comunque ricontrollati e richiusi."
             }
             val desired = PrivacyRules.globalDesired(
                 config, declared, fg, callActive(ctx), dialer ?: fg,
@@ -805,19 +816,43 @@ object PrivacyEngine {
             val desiredChanged = desired.sensors != lastDesiredSensors
             lastDesiredSensors = desired.sensors
             val globalPending = Store.privacyGlobalPending(ctx).toMutableMap()
-            var problem = ""
+            var problem = snapshotProblem
+            val auditNow = System.currentTimeMillis()
+            val auditDue = AutomationPolicy.auditDue(lastAuditAt, auditNow)
+            if (auditDue) {
+                lastAuditAt = auditNow
+                PrivilegedExec.clearDumpCache()
+            }
             // Vc9 apertura rapida: stato letto una volta, comandi sensori
             // in parallelo, microfono chiamata sottomesso per primo.
+            // Vc28 fast-path apertura: se stato noto chiuso, apri subito
+            // (microfono chiamata/vocale) senza aspettare refresh completo.
+            val knownClosed = AutomationPolicy.openingOrder(desired.sensors.keys)
+                .filter { lastSystemState[it] == false }
+            if (knownClosed.isNotEmpty()) {
+                val attemptNow = System.currentTimeMillis()
+                knownClosed.forEach { perm ->
+                    if (AutomationPolicy.openRetryDue(lastOpenAttemptAt[perm] ?: 0L, attemptNow, desiredChanged)) {
+                        lastOpenAttemptAt[perm] = attemptNow
+                        applyGlobalVerified(ctx, backend, perm, true,
+                            desired.sensors[perm] ?: "App scelta", false, force = true)
+                    }
+                }
+            }
             var systemNow = refreshSystemState(ctx, backend, config.managedSensors())
             val toOpen = AutomationPolicy.openingOrder(desired.sensors.keys)
                 .filter { systemNow[it] != true }
             if (toOpen.isNotEmpty()) {
                 val pool = java.util.concurrent.Executors.newFixedThreadPool(toOpen.size)
                 try {
+                    val attemptNow = System.currentTimeMillis()
                     val futures = toOpen.map { perm ->
+                        val force = AutomationPolicy.openRetryDue(
+                            lastOpenAttemptAt[perm] ?: 0L, attemptNow, desiredChanged)
+                        if (force) lastOpenAttemptAt[perm] = attemptNow
                         perm to pool.submit<Boolean> {
                             applyGlobalVerified(ctx, backend, perm, true,
-                                desired.sensors[perm] ?: "App scelta", systemNow[perm])
+                                desired.sensors[perm] ?: "App scelta", systemNow[perm], force = force)
                         }
                     }
                     futures.forEach { (perm, future) ->
@@ -836,7 +871,10 @@ object PrivacyEngine {
                 val desiredOpen = reason != null
                 // Vc7: ritardo nascosto 15s faceva sembrare rotto il rispegnimento.
                 val delayMs = config.delaySec.coerceIn(0, 3) * 1000L
-                val reconcile = PrivacyRules.reconcileGlobal(desiredOpen, systemNow[perm], globalPending[perm], now, delayMs)
+                val external = AutomationPolicy.externalReopen(
+                    desiredOpen, systemNow[perm], desiredChanged, globalPending[perm])
+                val reconcile = if (external) PrivacyRules.GlobalReconcile.CLOSE
+                    else PrivacyRules.reconcileGlobal(desiredOpen, systemNow[perm], globalPending[perm], now, delayMs)
                 when (reconcile) {
                     PrivacyRules.GlobalReconcile.NONE -> globalPending.remove(perm)
                     PrivacyRules.GlobalReconcile.OPEN -> {
@@ -846,7 +884,10 @@ object PrivacyEngine {
                     }
                     PrivacyRules.GlobalReconcile.WAIT_CLOSE -> if (globalPending[perm] == null) globalPending[perm] = now
                     PrivacyRules.GlobalReconcile.CLOSE -> {
-                        if (applyGlobalVerified(ctx, backend, perm, false, "App chiusa/background, ritardo scaduto", systemNow[perm]))
+                        if (applyGlobalVerified(ctx, backend, perm, false,
+                                if (external) "Sistema aveva riacceso il sensore: richiuso da audit Tap Privacy"
+                                else "App chiusa/background, ritardo scaduto",
+                                systemNow[perm], force = external || auditDue))
                             globalPending.remove(perm)
                         else if (problem.isEmpty())
                             problem = "Toggle globale ${perm.label} non si chiude/verifica su questo telefono. Nessun permesso app toccato."
@@ -1246,10 +1287,15 @@ class PrivacySwitchService : Service() {
     private var running = false
     private val tickRunning = java.util.concurrent.atomic.AtomicBoolean(false)
     private var skippedTicks = 0
+    @Volatile private var tickStartedAt: Long = 0L
     private val loop = object : Runnable {
         override fun run() {
             if (!running) return
+            if (tickRunning.get() && AutomationPolicy.tickStale(tickStartedAt, System.currentTimeMillis())) {
+                tickRunning.set(false)
+            }
             if (tickRunning.compareAndSet(false, true)) {
+                tickStartedAt = System.currentTimeMillis()
                 thread {
                     try { PrivacyEngine.tick(this@PrivacySwitchService) }
                     catch (e: Throwable) {
@@ -1283,19 +1329,44 @@ class PrivacySwitchService : Service() {
 
     private fun startForegroundNotification() {
         try {
+            val hideNotification = Store.hideForegroundNotification(this)
+            val channelId = ForegroundNotificationPolicy.channelId(hideNotification)
             val nm = getSystemService(NotificationManager::class.java)
             if (Build.VERSION.SDK_INT >= 26 && nm != null) {
-                nm.createNotificationChannel(NotificationChannel(
-                    "privacy_switch", "Tap Privacy Switch", NotificationManager.IMPORTANCE_LOW
-                ))
+                val channel = NotificationChannel(
+                    channelId, "Tap Privacy",
+                    ForegroundNotificationPolicy.importance(hideNotification))
+                channel.setShowBadge(ForegroundNotificationPolicy.showBadge(hideNotification))
+                channel.lockscreenVisibility = if (hideNotification)
+                    Notification.VISIBILITY_SECRET else Notification.VISIBILITY_PRIVATE
+                channel.setSound(null, null)
+                channel.enableVibration(false)
+                nm.createNotificationChannel(channel)
             }
+            val locales = resources.configuration.locales
+            val systemLanguages = (0 until locales.size()).map { locales[it].language }
+                .ifEmpty { listOf(Locale.getDefault().language) }
+            val lang = I18n.resolve(Store.language(this), systemLanguages)
             val builder = if (Build.VERSION.SDK_INT >= 26)
-                Notification.Builder(this, "privacy_switch") else Notification.Builder(this)
+                Notification.Builder(this, channelId) else Notification.Builder(this)
             val notif = builder
-                .setContentTitle("Tap Privacy Switch attivo")
-                .setContentText("Sensori spenti, aperti solo per Telefono e app scelte da te")
+                .setContentTitle(I18n.text(lang, "Tap Privacy attivo", "Tap Privacy is on"))
+                .setContentText(I18n.text(lang,
+                    "Sensori spenti · solo app scelte da te",
+                    "Sensors off · only your chosen apps"))
                 .setSmallIcon(android.R.drawable.ic_lock_lock)
                 .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setShowWhen(false)
+                .setVisibility(if (hideNotification)
+                    Notification.VISIBILITY_SECRET else Notification.VISIBILITY_PRIVATE)
+                .setPriority(if (hideNotification)
+                    Notification.PRIORITY_MIN else Notification.PRIORITY_LOW)
+                .apply {
+                    if (Build.VERSION.SDK_INT >= 31) setForegroundServiceBehavior(
+                        if (hideNotification) Notification.FOREGROUND_SERVICE_DEFERRED
+                        else Notification.FOREGROUND_SERVICE_IMMEDIATE)
+                }
                 .build()
             if (Build.VERSION.SDK_INT >= 34) {
                 startForeground(77, notif,

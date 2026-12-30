@@ -38,7 +38,13 @@ annoying. Tap Privacy makes them clear and automatic:
 - **Support:** bug report, email support and donations, like Krylo
   Manager (email `app.krylo@gmail.com`).
 
-Everything is local: no INTERNET permission, no account, no cloud.
+Everything is local: no account, no cloud, no tracking. The **beta**
+build has the INTERNET permission only for the in-app update channel
+(checks GitHub `Orkxrate/TapPrivacy` releases at most once a day if you
+leave automatic checks on, notifies you, downloads the APK to private
+cache, verifies size/SHA-256/package/version, then you choose the
+installer). The **stable** build has no INTERNET permission and no
+in-app updater: updates come from the store or the GitHub page.
 Full immersive, fluid animations, haptic feedback, Monet light/dark,
 static three-sensor icon or dynamic Monet icon, languages
 IT/EN/ES/FR/DE/PT (follows the system language, English if unsupported).
@@ -61,7 +67,9 @@ export KOTLIN_HOME=/path/to/kotlinc   # or kotlinc on PATH
 ```
 
 Optional variables: `BUILD_TOOLS_VERSION`, `ANDROID_PLATFORM`,
-`VERSION_CODE`, `VERSION_NAME`, `OUT_APK`.
+`VERSION_CODE`, `VERSION_NAME`, `OUT_APK`, and `CHANNEL` (`beta`
+default: INTERNET + install permission injected only into the staging
+manifest; `stable`: no INTERNET, verified in the final APK).
 
 Signing (optional): without a keystore the build produces an unsigned
 APK. To sign, point to your own keystore outside the repository; the

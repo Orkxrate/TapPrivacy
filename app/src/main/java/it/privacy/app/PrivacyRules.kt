@@ -43,9 +43,112 @@ object ThemeChromePolicy {
 }
 
 object BuildInfo {
+    // Canale compilato: build.sh stable lo ribalta in staging (marker dex
+    // verificato), beta resta false. Mai dedurlo da firma o permessi.
+    const val STABLE_CHANNEL = false
     const val CHANNEL = "beta"
     const val CHANNEL_MARKER = "privacy-channel:beta"
-    const val VERSION_LABEL = "0.6.3-beta vc21"
+    const val VERSION_CODE = 28
+    const val VERSION_LABEL = "0.6.9-beta vc28"
+}
+
+/**
+ * Notifica foreground: Android la richiede per tenere vivo il servizio.
+ * Nascosta = canale minimo separato, niente badge/lockscreen; il servizio
+ * resta foreground, mai stopForeground/cancel che lo demansionerebbe.
+ */
+object ForegroundNotificationPolicy {
+    const val NORMAL_CHANNEL = "privacy_switch"
+    const val HIDDEN_CHANNEL = "privacy_switch_hidden"
+    const val IMPORTANCE_LOW = 2
+    const val IMPORTANCE_MIN = 1
+    fun channelId(hidden: Boolean): String = if (hidden) HIDDEN_CHANNEL else NORMAL_CHANNEL
+    fun importance(hidden: Boolean): Int = if (hidden) IMPORTANCE_MIN else IMPORTANCE_LOW
+    fun showBadge(hidden: Boolean): Boolean = !hidden
+    fun keepsServiceForeground(hidden: Boolean): Boolean = true
+}
+
+/** Aggiornamento GitHub trovato: solo release beta più nuove, mai downgrade. */
+data class UpdateInfo(
+    val tag: String, val versionName: String, val versionCode: Int,
+    val assetName: String, val downloadUrl: String,
+    val sizeBytes: Long, val sha256: String, val releaseUrl: String
+)
+
+/**
+ * Canale aggiornamento interno come Krylo: SOLO beta (INTERNET iniettata
+ * in staging da build.sh); stable senza INTERNET, aggiornamenti da store
+ * o pagina GitHub aperta dall'utente. Logica pura testabile.
+ */
+object UpdatePolicy {
+    const val REPO = "Orkxrate/TapPrivacy"
+    const val RELEASES_API = "https://api.github.com/repos/Orkxrate/TapPrivacy/releases?per_page=20"
+    const val RELEASES_PAGE = "https://github.com/Orkxrate/TapPrivacy/releases"
+    const val AUTO_CHECK_INTERVAL_MS = 24L * 60 * 60 * 1000
+    const val MAX_APK_BYTES = 64L * 1024 * 1024
+    fun enabled(stableChannel: Boolean): Boolean = !stableChannel
+    fun internetOnlyInBeta(stableChannel: Boolean): Boolean = !stableChannel
+    fun autoCheckDue(auto: Boolean, lastCheckMs: Long, nowMs: Long): Boolean =
+        auto && (lastCheckMs <= 0L || nowMs - lastCheckMs >= AUTO_CHECK_INTERVAL_MS)
+    fun versionCodeOf(text: String): Int? =
+        Regex("""vc(\d+)""").find(text)?.groupValues?.get(1)?.toIntOrNull()
+    fun isBetaAsset(name: String): Boolean =
+        Regex("""^TapPrivacy-beta-[0-9.]+-vc\d+\.apk$""").matches(name)
+    fun shaOf(digest: String?, body: String?): String {
+        val fromDigest = digest.orEmpty().removePrefix("sha256:").trim().lowercase()
+        if (Regex("^[0-9a-f]{64}$").matches(fromDigest)) return fromDigest
+        return Regex("""[0-9a-fA-F]{64}""").find(body.orEmpty())?.value?.lowercase().orEmpty()
+    }
+    /** Sceglie la prerelease beta con versionCode più alto del corrente. */
+    fun pickRelease(json: String, currentVersionCode: Int): UpdateInfo? {
+        val root = try { JsonMini.parse(json) } catch (e: Throwable) { return null }
+        val releases = root as? List<*> ?: return null
+        var best: UpdateInfo? = null
+        for (item in releases) {
+            val rel = item as? Map<*, *> ?: continue
+            if (rel["draft"] == true || rel["prerelease"] != true) continue
+            val tag = rel["tag_name"] as? String ?: continue
+            if (!tag.contains("beta")) continue
+            val body = rel["body"] as? String
+            val assets = rel["assets"] as? List<*> ?: continue
+            for (a in assets) {
+                val asset = a as? Map<*, *> ?: continue
+                val name = asset["name"] as? String ?: continue
+                if (!isBetaAsset(name)) continue
+                val vc = versionCodeOf(name) ?: continue
+                if (vc <= currentVersionCode) continue
+                val url = asset["browser_download_url"] as? String ?: continue
+                if (!url.startsWith("https://github.com/$REPO/releases/download/")) continue
+                val size = (asset["size"] as? Number)?.toLong() ?: 0L
+                if (size <= 0L || size > MAX_APK_BYTES) continue
+                val info = UpdateInfo(
+                    tag = tag,
+                    versionName = name.removePrefix("TapPrivacy-beta-").removeSuffix(".apk")
+                        .substringBeforeLast("-vc") + "-beta",
+                    versionCode = vc, assetName = name, downloadUrl = url,
+                    sizeBytes = size,
+                    sha256 = shaOf(asset["digest"] as? String, body),
+                    releaseUrl = (rel["html_url"] as? String) ?: RELEASES_PAGE
+                )
+                if (best == null || vc > best!!.versionCode) best = info
+            }
+        }
+        return best
+    }
+    /** Download accettato solo con dimensione e (se dichiarata) SHA-256 giusti. */
+    fun verifyDownload(expectedSize: Long, actualSize: Long,
+                       expectedSha256: String, actualSha256: String): Boolean {
+        if (actualSize <= 0L || actualSize > MAX_APK_BYTES) return false
+        if (expectedSize > 0L && actualSize != expectedSize) return false
+        if (expectedSha256.isNotEmpty() &&
+            !expectedSha256.equals(actualSha256, ignoreCase = true)) return false
+        return true
+    }
+    fun verifyApk(packageName: String?, apkVersionCode: Long,
+                  expectedVersionCode: Int, currentVersionCode: Int): Boolean =
+        packageName == "it.privacy.app" &&
+            apkVersionCode == expectedVersionCode.toLong() &&
+            apkVersionCode > currentVersionCode
 }
 
 /** Gli switch sensore agiscono subito; la conferma resta solo per il ripristino completo. */
@@ -77,8 +180,73 @@ object SensorStateDisplay {
 object AutomationPolicy {
     const val SERVICE_TICK_MS = 250L
     const val HOME_LIVE_REFRESH_MS = 350L
+    // Vc27: audit periodico stato desiderato vs sistema vero. Anche se
+    // Android/Shizuku/un'app riaccende un sensore, viene richiuso.
+    const val RECONCILIATION_AUDIT_MS = 15_000L
+    const val TICK_STALE_MS = 60_000L
+    fun auditDue(lastAuditAt: Long, now: Long): Boolean =
+        lastAuditAt <= 0L || now - lastAuditAt >= RECONCILIATION_AUDIT_MS
+    /** Riapertura esterna: desiderato chiuso invariato, sistema aperto, nessun ritardo chiusura in corso. */
+    fun externalReopen(desiredOpen: Boolean, actualOpen: Boolean?, desiredChanged: Boolean, pendingSince: Long?): Boolean =
+        !desiredOpen && actualOpen == true && !desiredChanged && pendingSince == null
+    fun tickStale(startedAt: Long, now: Long): Boolean =
+        startedAt > 0L && now - startedAt >= TICK_STALE_MS
     fun openingOrder(perms: Collection<PrivPerm>): List<PrivPerm> =
         listOf(PrivPerm.MICROPHONE, PrivPerm.CAMERA, PrivPerm.LOCATION).filter { it in perms }
+    // Vc28: apertura sensore mai in backoff lungo. Chiamata in arrivo e
+    // messaggio vocale WhatsApp partono subito: retry entro 2s, non 120s.
+    const val OPEN_RETRY_MS = 2_000L
+    fun openBackoffMs(failures: Int): Long =
+        listOf(1_000L, 2_000L, 5_000L)[minOf(maxOf(failures - 1, 0), 2)]
+    fun openRetryDue(lastAttemptAt: Long, now: Long, desiredChanged: Boolean): Boolean =
+        desiredChanged || lastAttemptAt <= 0L || now - lastAttemptAt >= OPEN_RETRY_MS
+    // AudioManager: 1=MODE_RINGTONE, 2=MODE_IN_CALL. Squillo in arrivo
+    // conta come chiamata (microfono aperto prima di rispondere).
+    // 3=MODE_IN_COMMUNICATION da solo no: un'app VoIP puo lasciarlo impostato.
+    fun callAudioActive(audioMode: Int): Boolean = audioMode == 1 || audioMode == 2
+}
+
+/**
+ * Vc28 foreground per attivita, non per singolo evento.
+ * WhatsApp/Telefono cambiano activity interna (lista -> chat -> vocale,
+ * squillo -> chiamata): la PAUSED della vecchia activity arrivava dopo
+ * la RESUMED della nuova e azzerava il primo piano, microfono mai aperto.
+ * Qui un package resta in primo piano finche ha un'activity resumed;
+ * se l'app sopra si chiude si torna alla precedente ancora resumed;
+ * grazia breve sulle transizioni senza activity resumed nota.
+ */
+class ForegroundTracker {
+    private val resumed = mutableMapOf<String, MutableSet<String>>()
+    private val lastResume = mutableMapOf<String, Long>()
+    private var currentPkg: String? = null
+    private var gracePkg: String? = null
+    private var graceUntil: Long = 0L
+    fun onResumed(pkg: String, className: String, ts: Long) {
+        resumed.getOrPut(pkg) { mutableSetOf() }.add(className.ifEmpty { pkg })
+        if (ts >= (lastResume[pkg] ?: 0L)) lastResume[pkg] = ts
+        currentPkg = pkg; gracePkg = null; graceUntil = 0L
+    }
+    fun onPaused(pkg: String, className: String, ts: Long) {
+        val set = resumed[pkg]
+        set?.remove(className.ifEmpty { pkg })
+        if (set != null && set.isEmpty()) resumed.remove(pkg)
+        if (currentPkg != pkg) return
+        if (resumed[pkg]?.isNotEmpty() == true) return
+        val fallback = resumed.keys.maxByOrNull { lastResume[it] ?: 0L }
+        if (fallback != null) {
+            currentPkg = fallback; gracePkg = null; graceUntil = 0L
+        } else {
+            gracePkg = pkg; graceUntil = ts + GRACE_MS; currentPkg = pkg
+        }
+    }
+    fun currentAt(now: Long): String? {
+        val g = gracePkg
+        if (g != null && now > graceUntil && resumed[g].isNullOrEmpty()) {
+            currentPkg = null; gracePkg = null; graceUntil = 0L
+        }
+        return currentPkg
+    }
+    companion object { const val GRACE_MS = 1_500L }
 }
 
 /** Politica movimento pura: rispetta la scala animazioni di sistema. */
@@ -118,18 +286,26 @@ object RegisterPolicy {
 }
 
 object UiLayoutPolicy {
-    // Vc14 elegante: touch target sicuro, niente tasti/pills ciccioloni.
-    const val BUTTON_MIN_HEIGHT_DP = 52
-    const val ROW_BUTTON_MIN_HEIGHT_DP = 56
-    const val NAV_MIN_HEIGHT_DP = 48
-    const val INPUT_MIN_HEIGHT_DP = 50
+    // Vc23: bottom nav stretta (46dp esatti, testo centrato intero),
+    // altri tasti con margine vero per font grandi.
+    const val BUTTON_MIN_HEIGHT_DP = 54
+    const val ROW_BUTTON_MIN_HEIGHT_DP = 58
+    const val NAV_MIN_HEIGHT_DP = 46
+    const val INPUT_MIN_HEIGHT_DP = 52
+    const val NAV_BOTTOM_PADDING_DP = 8
+    const val BODY_BOTTOM_PADDING_DP = 24
+    const val WHOLE_TEXT_NO_CLIP = true
+    // Vc24: pills nav premute mai tagliate sotto (nav non ricreata,
+    // scala ancorata al bordo basso, niente elevation di stato).
+    const val NAV_PRESS_ANCHORED_BOTTOM = true
+    const val NAV_NO_STATE_ELEVATION = true
     const val HOME_ESSENTIAL_ONLY = true
     const val RESTORE_DIAGNOSIS_ONLY_IN_MORE = true
 }
 
 object UiSheetPolicy {
     const val CORNER_RADIUS_DP = 28
-    const val ACTION_MIN_HEIGHT_DP = 52
+    const val ACTION_MIN_HEIGHT_DP = 54
     const val SOURCE_LIST_HEIGHT_DP = 430
     const val CUSTOM_BOTTOM_SHEET = true
 }

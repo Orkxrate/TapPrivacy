@@ -52,6 +52,7 @@ class MainActivity : Activity() {
     private lateinit var content: ScrollView
     private lateinit var body: LinearLayout
     private lateinit var navBar: LinearLayout
+    private val navButtons = linkedMapOf<String, Button>()
     private lateinit var headerTitle: TextView
     private lateinit var headerVersion: TextView
     private val handler = Handler(Looper.getMainLooper())
@@ -80,6 +81,9 @@ class MainActivity : Activity() {
     private var firstRunSheetShown = false
     private var firstInstallCandidate = false
     private var refreshingSensors = false
+    private var updateChecking = false
+    private var updateStatus = ""
+    private var autoUpdateCheckedThisRun = false
     private var activityResumed = false
     private val sensorStateViews = mutableMapOf<PrivPerm, TextView>()
     private val sensorIconViews = mutableMapOf<PrivPerm, TextView>()
@@ -208,13 +212,17 @@ class MainActivity : Activity() {
         }
         try { view.performHapticFeedback(constant) } catch (e: Exception) { }
     }
-    private fun pressFeedback(view: View) {
+    private fun pressFeedback(view: View, anchorBottom: Boolean = false) {
         view.setOnTouchListener { v, event ->
             val scale = animatorScale()
             when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> if (!MotionPolicy.reduced(scale))
+                MotionEvent.ACTION_DOWN -> if (!MotionPolicy.reduced(scale)) {
+                    // Vc24: pills nav ancorate al bordo basso, la scala
+                    // premuta non sposta/taglia il bordo inferiore.
+                    if (anchorBottom) { v.pivotX = v.width / 2f; v.pivotY = v.height.toFloat() }
                     v.animate().scaleX(0.97f).scaleY(0.97f)
                         .setDuration(MotionPolicy.durationMs(90, scale)).start()
+                }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (!MotionPolicy.reduced(scale))
                     v.animate().scaleX(1f).scaleY(1f)
                         .setDuration(MotionPolicy.durationMs(140, scale))
@@ -376,17 +384,24 @@ class MainActivity : Activity() {
         val darkStatusIcons = ThemeChromePolicy.darkIconsOn(statusBg)
         val darkNavIcons = ThemeChromePolicy.darkIconsOn(navBg)
         if (Build.VERSION.SDK_INT >= 30) {
-            target.setDecorFitsSystemWindows(false)
             var appearance = 0
             if (darkStatusIcons)
                 appearance = appearance or android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
             if (darkNavIcons)
                 appearance = appearance or android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
-            target.insetsController?.setSystemBarsAppearance(
-                appearance,
-                android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
-                    android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
-            )
+            // Vc21 crashava qui: prima di setContentView/show() la DecorView
+            // non è attaccata e insetsController è null. Applica solo a
+            // DecorView attaccata: post() accoda fino all'attach, poi gira.
+            val decor = target.decorView
+            val applyBars = {
+                target.setDecorFitsSystemWindows(false)
+                target.insetsController?.setSystemBarsAppearance(
+                    appearance,
+                    android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                        android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+                )
+            }
+            if (decor.isAttachedToWindow) applyBars() else decor.post { applyBars() }
         } else {
             var flags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
                 View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
@@ -401,29 +416,13 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        try { createUi(savedInstanceState) } catch (e: Throwable) { showStartupFallback(e) }
+        createUi(savedInstanceState)
+        handleUpdateIntent(intent)
     }
-    private fun showStartupFallback(e: Throwable) {
-        try {
-            val box = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL; setPadding(dp(24), dp(48), dp(24), dp(24))
-                setBackgroundColor(Color.rgb(18, 22, 21))
-            }
-            box.addView(TextView(this).apply {
-                text = "Tap Privacy"; textSize = 26f; typeface = Typeface.DEFAULT_BOLD
-                setTextColor(Color.WHITE)
-            })
-            box.addView(TextView(this).apply {
-                text = "Avvio protetto: qualcosa non è partito, ma l'app non deve crashare.\n\n" +
-                    (e.message ?: e.javaClass.simpleName)
-                textSize = 16f; setTextColor(Color.rgb(220, 230, 225)); setPadding(0, dp(16), 0, dp(16))
-            })
-            box.addView(Button(this).apply {
-                text = "Riprova"; isAllCaps = false
-                setOnClickListener { recreate() }
-            })
-            setContentView(box)
-        } catch (ignored: Throwable) { }
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleUpdateIntent(intent)
     }
     private fun createUi(savedInstanceState: Bundle?) {
         // Prima di qualsiasi scrittura: installazione nuova o aggiornamento?
@@ -454,11 +453,11 @@ class MainActivity : Activity() {
             isFillViewport = true
         }
         body = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(4), dp(14), dp(16))
+            orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(4), dp(14), dp(UiLayoutPolicy.BODY_BOTTOM_PADDING_DP))
         }
         content.addView(body); root.addView(content)
         navBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL; setPadding(dp(8), dp(4), dp(8), dp(8))
+            orientation = LinearLayout.HORIZONTAL; setPadding(dp(8), dp(4), dp(8), dp(UiLayoutPolicy.NAV_BOTTOM_PADDING_DP))
             setBackgroundColor(bg)
         }
         root.addView(navBar)
@@ -468,7 +467,7 @@ class MainActivity : Activity() {
             if (Build.VERSION.SDK_INT >= 30) {
                 val bars = ins.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
                 val ime = ins.getInsets(WindowInsets.Type.ime())
-                v.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, ime.bottom))
+                v.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, ime.bottom) + if (ime.bottom > bars.bottom) 0 else dp(4))
             } else {
                 @Suppress("DEPRECATION")
                 v.setPadding(ins.systemWindowInsetLeft, ins.systemWindowInsetTop,
@@ -495,9 +494,8 @@ class MainActivity : Activity() {
             try { preloadApps() } catch (e: Throwable) { }
             handler.removeCallbacks(liveSensorLoop)
             handler.post(liveSensorLoop)
-        } catch (e: Throwable) {
-            if (!::body.isInitialized) showStartupFallback(e)
-        }
+            maybeAutoCheckUpdate()
+        } catch (e: Throwable) { }
     }
 
     override fun onPause() {
@@ -603,7 +601,7 @@ class MainActivity : Activity() {
         text = label; isAllCaps = false; textSize = 15f; maxLines = 2
         setPadding(dp(12), dp(9), dp(12), dp(9))
         gravity = Gravity.CENTER
-        includeFontPadding = false
+        includeFontPadding = true
         if (Build.VERSION.SDK_INT >= 26)
             setAutoSizeTextTypeUniformWithConfiguration(12, 15, 1, 2)
         setTextColor(if (primary) onAccent else ink)
@@ -622,7 +620,7 @@ class MainActivity : Activity() {
         orientation = LinearLayout.HORIZONTAL
         buttons.forEachIndexed { index, b ->
             b.minHeight = dp(UiLayoutPolicy.ROW_BUTTON_MIN_HEIGHT_DP)
-            b.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+            b.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 .apply {
                     if (index < buttons.lastIndex) marginEnd = dp(6)
                     topMargin = dp(6)
@@ -750,42 +748,67 @@ class MainActivity : Activity() {
     }
 
     // ---- navigazione ----
-    private fun render() {
-        if (!::body.isInitialized) return
-        body.removeAllViews(); navBar.removeAllViews()
-        val tabs = listOf(
-            "home" to t("Home", "Home"), "app" to t("App", "Apps"),
-            "calls" to t("Chiamate", "Calls"), "log" to t("Registro", "Log"),
-            "more" to "⚙"
-        )
-        tabs.forEach { (id, label) ->
-            navBar.addView(Button(this).apply {
-                text = label; isAllCaps = false
-                textSize = if (id == "more") 20f else 13.5f; maxLines = 1
+    private fun navTabs(): List<Pair<String, String>> = listOf(
+        "home" to t("Home", "Home"), "app" to t("App", "Apps"),
+        "calls" to t("Chiamate", "Calls"), "log" to t("Registro", "Log"),
+        "more" to "⚙"
+    )
+
+    // Vc24: bottom nav costruita una volta sola. Prima render() la
+    // distruggeva e ricreava a ogni pressione, mentre l'animazione di
+    // scala premuta era ancora in corso: pills tagliate sotto.
+    // Ora si aggiorna in posto selezione/testo/colori, stessa view.
+    private fun buildNavIfNeeded() {
+        if (navButtons.isNotEmpty()) return
+        navTabs().forEach { (id, _) ->
+            val button = Button(this).apply {
+                isAllCaps = false
+                textSize = if (id == "more") 19f else 13f; maxLines = 1
+                setPadding(dp(2), 0, dp(2), 0)
+                includeFontPadding = true
+                minimumHeight = 0; minHeight = 0
+                gravity = Gravity.CENTER
+                // Niente elevation/ombra di stato Material: premuta
+                // l'ombra si tagliava contro il bordo inferiore.
+                stateListAnimator = null; elevation = 0f; translationZ = 0f
+                if (Build.VERSION.SDK_INT >= 26)
+                    setAutoSizeTextTypeUniformWithConfiguration(10, 13, 1, 2)
+                layoutParams = LinearLayout.LayoutParams(0, dp(UiLayoutPolicy.NAV_MIN_HEIGHT_DP), 1f)
+                    .apply { marginEnd = dp(4) }
+                pressFeedback(this, anchorBottom = true)
+                setOnClickListener {
+                    if (tab != id) {
+                        haptic(this)
+                        val order = navTabs().map { it.first }
+                        pendingTabDirection = if (order.indexOf(id) > order.indexOf(tab)) 1 else -1
+                        tab = id; content.scrollTo(0, 0); render()
+                    }
+                }
+            }
+            navButtons[id] = button
+            navBar.addView(button)
+        }
+    }
+
+    private fun updateNav() {
+        navTabs().forEach { (id, label) ->
+            navButtons[id]?.apply {
+                text = label
                 contentDescription = if (id == "more") t("Impostazioni", "Settings") else label
                 isSelected = tab == id
-                setPadding(dp(4), dp(5), dp(4), dp(5))
                 setTextColor(if (tab == id) onAccent else ink)
                 background = GradientDrawable().apply {
                     cornerRadius = dp(14).toFloat()
                     setColor(if (tab == id) accent else surface); setStroke(dp(1), line)
                 }
-                minHeight = dp(UiLayoutPolicy.NAV_MIN_HEIGHT_DP)
-                if (Build.VERSION.SDK_INT >= 26)
-                    setAutoSizeTextTypeUniformWithConfiguration(10, 14, 1, 2)
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                    .apply { marginEnd = dp(4) }
-                pressFeedback(this)
-                setOnClickListener {
-                    if (tab != id) {
-                        haptic(this)
-                        val order = tabs.map { it.first }
-                        pendingTabDirection = if (order.indexOf(id) > order.indexOf(tab)) 1 else -1
-                        tab = id; content.scrollTo(0, 0); render()
-                    }
-                }
-            })
+            }
         }
+    }
+
+    private fun render() {
+        if (!::body.isInitialized) return
+        body.removeAllViews()
+        buildNavIfNeeded(); updateNav()
         try {
             when (tab) {
                 "home" -> renderHome(); "app" -> renderApps(); "calls" -> renderCalls()
@@ -2256,6 +2279,144 @@ class MainActivity : Activity() {
         render()
     }
 
+
+    // ---- Aggiornamenti beta interni (come Krylo); stable senza internet ----
+    private fun handleUpdateIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra("openUpdate", false) != true) return
+        intent.removeExtra("openUpdate")
+        val pending = Store.pendingUpdate(this) ?: return
+        handler.postDelayed({ if (activityResumed) showUpdateSheet(pending) }, 500L)
+    }
+    private fun maybeAutoCheckUpdate() {
+        if (autoUpdateCheckedThisRun || updateChecking) return
+        if (!UpdatePolicy.enabled(BuildInfo.STABLE_CHANNEL)) return
+        if (!UpdatePolicy.autoCheckDue(Store.updateAuto(this),
+                Store.lastUpdateCheck(this), System.currentTimeMillis())) return
+        autoUpdateCheckedThisRun = true
+        checkUpdate(manual = false)
+    }
+    private fun checkUpdate(manual: Boolean) {
+        if (updateChecking) return
+        if (!UpdatePolicy.enabled(BuildInfo.STABLE_CHANNEL)) return
+        updateChecking = true
+        if (manual) {
+            updateStatus = t("Controllo aggiornamenti…", "Checking for updates…")
+            if (tab == "more") render()
+        }
+        thread {
+            val result = try { UpdateChecker.check(this) to null }
+                catch (e: Throwable) { null to e }
+            handler.post {
+                updateChecking = false
+                val found = result.first; val error = result.second
+                when {
+                    error != null -> {
+                        updateStatus = t("Controllo aggiornamenti non riuscito. Controlla la connessione e riprova.",
+                            "Update check failed. Check your connection and try again.")
+                        if (manual) toast(updateStatus)
+                    }
+                    found != null -> {
+                        updateStatus = t("Aggiornamento disponibile: ", "Update available: ") +
+                            found.versionName + " vc" + found.versionCode
+                        UpdateChecker.notifyAvailable(this, found,
+                            t("Aggiornamento Tap Privacy", "Tap Privacy update"),
+                            updateStatus)
+                        if (manual) showUpdateSheet(found)
+                    }
+                    else -> {
+                        updateStatus = t("Sei aggiornato: ", "You are up to date: ") +
+                            BuildInfo.VERSION_LABEL
+                        if (manual) toast(updateStatus)
+                    }
+                }
+                if (tab == "more") render()
+            }
+        }
+    }
+    private fun showUpdateSheet(info: UpdateInfo) {
+        lateinit var dialogRef: Dialog
+        showSheet(
+            t("Aggiornamento disponibile", "Update available"),
+            t("Nuova beta ", "New beta ") + info.versionName + " vc" + info.versionCode +
+                t(" (hai ", " (you have ") + BuildInfo.VERSION_LABEL + ").\n" +
+                t("Scarico da GitHub Orkxrate/TapPrivacy, verifico dimensione, SHA-256, package e versione, poi scegli tu l'installer.",
+                  "I download from GitHub Orkxrate/TapPrivacy, verify size, SHA-256, package and version, then you choose the installer."),
+            buildContent = { _, dialog -> dialogRef = dialog },
+            actions = listOf(
+                SheetAction(t("Scarica e installa", "Download and install"), primary = true) {
+                    dialogRef.dismiss(); downloadUpdate(info)
+                },
+                SheetAction(t("Più tardi", "Later")) { dialogRef.dismiss() }
+            ))
+    }
+    private fun downloadUpdate(info: UpdateInfo) {
+        if (busy) { toast(t("Aspetta, sto lavorando…", "Wait, working…")); return }
+        busy = true
+        updateStatus = t("Download aggiornamento…", "Downloading update…")
+        if (tab == "more") render()
+        thread {
+            val result = try {
+                UpdateChecker.downloadAndVerify(this, info) { pct ->
+                    handler.post {
+                        updateStatus = t("Download aggiornamento… ", "Downloading update… ") + pct + "%"
+                        if (tab == "more") render()
+                    }
+                } to null
+            } catch (e: Throwable) { null to e }
+            handler.post {
+                busy = false
+                val apk = result.first; val error = result.second
+                if (apk == null) {
+                    updateStatus = t("Download bloccato: ", "Download blocked: ") +
+                        (error?.message ?: "")
+                    toast(updateStatus)
+                } else {
+                    updateStatus = t("Aggiornamento scaricato e verificato: scegli l'installer",
+                        "Update downloaded and verified: choose the installer")
+                    toast(updateStatus)
+                    try { startActivity(UpdateChecker.installIntent(this, apk)) }
+                    catch (e: Throwable) {
+                        toast(t("Nessun installer disponibile", "No installer available"))
+                    }
+                }
+                if (tab == "more") render()
+            }
+        }
+    }
+    private fun updateCard(): LinearLayout {
+        val card = card()
+        card.addView(title(t("Aggiornamenti", "Updates"), 17f))
+        if (!UpdatePolicy.enabled(BuildInfo.STABLE_CHANNEL)) {
+            card.addView(sub(t(
+                "Versione stable senza permesso internet: aggiornamenti da store o pagina GitHub ufficiale.",
+                "Stable version with no internet permission: updates from the store or the official GitHub page.")))
+            card.addView(btn(t("Apri GitHub", "Open GitHub")) {
+                try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(UpdatePolicy.RELEASES_PAGE))) }
+                catch (e: Exception) { toast(t("Nessuna app per aprire il link", "No app to open the link")) }
+            })
+            return card
+        }
+        card.addView(sub(t(
+            "Beta: internet solo per controllare e scaricare aggiornamenti GitHub Orkxrate/TapPrivacy. Niente tracciamento. La stable non ha internet.",
+            "Beta: internet only to check and download GitHub Orkxrate/TapPrivacy updates. No tracking. Stable has no internet.")))
+        card.addView(switchRow(t("Controllo automatico aggiornamenti", "Automatic update check"),
+            t("Al massimo una volta al giorno, con notifica se c'è una beta nuova.",
+              "At most once a day, with a notification if a new beta exists."),
+            Store.updateAuto(this)) { on -> Store.setUpdateAuto(this, on) })
+        val pending = Store.pendingUpdate(this)
+        if (pending != null) {
+            card.addView(sub(t("Aggiornamento disponibile: ", "Update available: ") +
+                pending.versionName + " vc" + pending.versionCode))
+            card.addView(btn(t("Scarica e installa", "Download and install"), primary = true) {
+                showUpdateSheet(pending)
+            })
+        }
+        card.addView(btn(t("Controlla aggiornamenti ora", "Check for updates now"),
+            primary = pending == null) { checkUpdate(manual = true) })
+        if (updateStatus.isNotEmpty()) card.addView(sub(updateStatus))
+        return card
+    }
+
     private fun renderMore() {
         val config = Store.loadPrivacy(this)
         val snapshot = Store.privacySystemSnapshot(this)
@@ -2322,11 +2483,17 @@ class MainActivity : Activity() {
         ))
         body.addView(diag)
 
+        body.addView(updateCard())
+
         val support = card()
         support.addView(title(t("Supporto", "Support"), 17f))
-        support.addView(sub(t(
-            "Bug report e supporto via email esterna; donate Revolut come Krylo. Tap Privacy resta senza internet: si apre solo l'app o il sito che scegli tu.",
-            "Bug reports and support by external email; Revolut donate like Krylo. Tap Privacy stays offline: only the app or site you choose opens.")))
+        support.addView(sub(
+            if (BuildInfo.STABLE_CHANNEL)
+                t("Bug report e supporto via email esterna; donate Revolut come Krylo. Stable senza internet.",
+                  "Bug reports and support by external email; Revolut donate like Krylo. Stable has no internet.")
+            else
+                t("Bug report e supporto via email esterna; donate Revolut come Krylo. In beta internet serve solo agli aggiornamenti GitHub qui sopra.",
+                  "Bug reports and support by external email; Revolut donate like Krylo. In beta, internet is only for the GitHub updates above.")))
         support.addView(btn(t("Segnala un bug", "Report a bug"), primary = true) { bugReportSheet() })
         support.addView(rowBtns(
             btn(t("Supporto email", "Email support")) {
@@ -2354,6 +2521,14 @@ class MainActivity : Activity() {
             Store.setNotifyBlocked(this, on)
             if (on && Build.VERSION.SDK_INT >= 33)
                 requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 44)
+        })
+        c.addView(switchRow(
+            t("Nascondi notifica attiva", "Hide active notification"),
+            t("Servizio resta attivo. Android può mostrarla minimizzata nelle notifiche silenziose.",
+              "Service stays active. Android may show it minimized in silent notifications."),
+            Store.hideForegroundNotification(this)) { on ->
+            Store.setHideForegroundNotification(this, on)
+            PrivacySwitchService.sync(this)
         })
         c.addView(sub(t("Tema", "Theme")))
         val currentTheme = Store.theme(this)
@@ -2408,9 +2583,13 @@ class MainActivity : Activity() {
         c.addView(sub(t(
             "Se Android blocca rubrica o ruolo per app installata da file: Impostazioni → App → Tap Privacy → ⋮ → Consenti impostazioni limitate, poi torna qui.",
             "If Android blocks contacts or role for a sideloaded app: Settings → Apps → Tap Privacy → ⋮ → Allow restricted settings, then come back.")))
-        c.addView(sub("Tap Privacy " + BuildInfo.VERSION_LABEL + t(
-            " · solo root/Shizuku, niente internet/account/cloud.",
-            " · root/Shizuku only, no internet/account/cloud.")))
+        c.addView(sub("Tap Privacy " + BuildInfo.VERSION_LABEL +
+            if (BuildInfo.STABLE_CHANNEL) t(
+                " · solo root/Shizuku, niente internet/account/cloud.",
+                " · root/Shizuku only, no internet/account/cloud.")
+            else t(
+                " · solo root/Shizuku. Beta: internet solo aggiornamenti GitHub, niente account/cloud.",
+                " · root/Shizuku only. Beta: internet only for GitHub updates, no account/cloud.")))
         body.addView(c)
     }
 

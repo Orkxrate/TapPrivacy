@@ -29,6 +29,10 @@ object Store {
     fun setTheme(ctx: Context, v: String) = prefs(ctx).edit().putString("theme", v).commit()
     fun notifyBlocked(ctx: Context): Boolean = bool(prefs(ctx), "notifyBlocked", true)
     fun setNotifyBlocked(ctx: Context, v: Boolean) = prefs(ctx).edit().putBoolean("notifyBlocked", v).commit()
+    fun hideForegroundNotification(ctx: Context): Boolean =
+        bool(prefs(ctx), "hideForegroundNotification", false)
+    fun setHideForegroundNotification(ctx: Context, v: Boolean) =
+        prefs(ctx).edit().putBoolean("hideForegroundNotification", v).commit()
 
     fun log(ctx: Context): List<LogEntry> {
         val raw = str(prefs(ctx), "log", "[]")
@@ -391,4 +395,27 @@ object Store {
     fun setLanguage(ctx: Context, v: String) = prefs(ctx).edit().putString("language", v).commit()
     fun iconMode(ctx: Context): String = str(prefs(ctx), "iconMode", "static")
     fun setIconMode(ctx: Context, v: String) = prefs(ctx).edit().putString("iconMode", v).commit()
+
+    // Aggiornamenti beta (canale interno GitHub, disattivabile).
+    fun updateAuto(ctx: Context): Boolean = bool(prefs(ctx), "updateAuto", true)
+    fun setUpdateAuto(ctx: Context, v: Boolean) =
+        prefs(ctx).edit().putBoolean("updateAuto", v).commit()
+    fun lastUpdateCheck(ctx: Context): Long = long(prefs(ctx), "lastUpdateCheck", 0L)
+    fun setLastUpdateCheck(ctx: Context, v: Long) =
+        prefs(ctx).edit().putLong("lastUpdateCheck", v).commit()
+    fun savePendingUpdate(ctx: Context, u: UpdateInfo) = prefs(ctx).edit()
+        .putString("updTag", u.tag).putString("updName", u.versionName)
+        .putInt("updVc", u.versionCode).putString("updAsset", u.assetName)
+        .putString("updUrl", u.downloadUrl).putLong("updSize", u.sizeBytes)
+        .putString("updSha", u.sha256).putString("updPage", u.releaseUrl).commit()
+    fun pendingUpdate(ctx: Context): UpdateInfo? {
+        val p = prefs(ctx); val vc = int(p, "updVc", 0)
+        val asset = str(p, "updAsset"); val url = str(p, "updUrl")
+        if (vc <= BuildInfo.VERSION_CODE || asset.isEmpty() || url.isEmpty()) return null
+        return UpdateInfo(str(p, "updTag"), str(p, "updName"), vc, asset, url,
+            long(p, "updSize", 0L), str(p, "updSha"), str(p, "updPage"))
+    }
+    fun clearPendingUpdate(ctx: Context) = prefs(ctx).edit()
+        .remove("updTag").remove("updName").remove("updVc").remove("updAsset")
+        .remove("updUrl").remove("updSize").remove("updSha").remove("updPage").commit()
 }

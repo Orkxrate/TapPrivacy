@@ -43,7 +43,7 @@ fun main() {
     check(!PrivateServiceParser.looksLikeServiceResult("La tua spedizione arriva domani", false), "looks altra posta no"); n++
     check(PrivateServiceParser.looksLikeServiceResult("qualsiasi", true), "looks app whooming"); n++
     eq(BuildInfo.CHANNEL_MARKER, "privacy-channel:beta", "marker")
-    eq(BuildInfo.VERSION_LABEL, "0.6.3-beta vc21", "label vc21 beta")
+    eq(BuildInfo.VERSION_LABEL, "0.6.9-beta vc28", "label vc28 beta")
     check(!ThemeChromePolicy.resolveDark("light", true), "tema chiaro vince sistema scuro"); n++
     check(ThemeChromePolicy.resolveDark("dark", false), "tema scuro vince sistema chiaro"); n++
     check(ThemeChromePolicy.resolveDark("system", true), "tema sistema segue notte"); n++
@@ -65,7 +65,7 @@ fun main() {
     check(UiLayoutPolicy.BUTTON_MIN_HEIGHT_DP >= 48 && UiLayoutPolicy.ROW_BUTTON_MIN_HEIGHT_DP >= 52, "tasti interi non tagliati touch sicuro"); n++
     check(UiLayoutPolicy.HOME_ESSENTIAL_ONLY && UiLayoutPolicy.RESTORE_DIAGNOSIS_ONLY_IN_MORE, "Home essenziale ripristino solo Altro"); n++
     eq(UiSheetPolicy.CORNER_RADIUS_DP, 28, "sheet rounded")
-    eq(UiSheetPolicy.ACTION_MIN_HEIGHT_DP, 52, "tasti sheet eleganti")
+    eq(UiSheetPolicy.ACTION_MIN_HEIGHT_DP, 54, "tasti sheet testo intero vc22")
     eq(MotionPolicy.durationMs(220, 1f), 220L, "motion normale")
     eq(MotionPolicy.durationMs(220, 0f), 0L, "riduci movimento durata")
     eq(MotionPolicy.translationDp(18, 0f), 0, "riduci movimento spostamento")
@@ -189,9 +189,9 @@ fun main() {
     eq(IconPolicy.normalize("dynamic"), "dynamic", "icona dinamica")
     eq(IconPolicy.normalize("boh"), "static", "icona fallback statica")
     eq(IconPolicy.aliasFor("dynamic"), ".IconDynamic", "alias dinamica")
-    check(UiLayoutPolicy.BUTTON_MIN_HEIGHT_DP in 48..52, "tasti eleganti touch sicuro"); n++
-    check(UiLayoutPolicy.ROW_BUTTON_MIN_HEIGHT_DP in 52..56, "pills affiancate non cicciolone"); n++
-    check(UiLayoutPolicy.NAV_MIN_HEIGHT_DP >= 48 && UiLayoutPolicy.INPUT_MIN_HEIGHT_DP >= 48,
+    check(UiLayoutPolicy.BUTTON_MIN_HEIGHT_DP in 52..60, "tasti testo intero touch sicuro vc22"); n++
+    check(UiLayoutPolicy.ROW_BUTTON_MIN_HEIGHT_DP in 56..60, "pills affiancate testo intero non cicciolone"); n++
+    check(UiLayoutPolicy.NAV_MIN_HEIGHT_DP == 46 && UiLayoutPolicy.INPUT_MIN_HEIGHT_DP >= 48,
         "nav/input touch sicuro"); n++
     check(AppCatalogPolicy.PRELOAD_ON_START && AppCatalogPolicy.PAGE_SIZE == 40, "catalogo preload pagina limitata"); n++
     eq(AppCatalogPolicy.pageCount(81), 3, "catalogo pagine")
@@ -247,5 +247,91 @@ fun main() {
         "privacy root/shizuku chiamate senza"); n++
     check(!FirstRunPolicy.blocksApp(), "prima apertura non blocca app"); n++
     eq(I18n.text("es", "Continua senza", "Continue without"), "Continuar sin", "i18n continua senza es")
+
+    // Aggiornamenti beta interni: solo beta, mai downgrade, verifica download.
+    check(UpdatePolicy.enabled(stableChannel = false), "update attivo beta"); n++
+    check(!UpdatePolicy.enabled(stableChannel = true), "update spento stable"); n++
+    check(UpdatePolicy.internetOnlyInBeta(false) && !UpdatePolicy.internetOnlyInBeta(true),
+        "internet solo beta"); n++
+    check(UpdatePolicy.autoCheckDue(true, 0L, 1000L), "auto check mai fatto"); n++
+    check(!UpdatePolicy.autoCheckDue(true, 1000L, 2000L), "auto check non ogni apertura"); n++
+    check(UpdatePolicy.autoCheckDue(true, 0L, UpdatePolicy.AUTO_CHECK_INTERVAL_MS + 1),
+        "auto check dopo un giorno"); n++
+    check(!UpdatePolicy.autoCheckDue(false, 0L, Long.MAX_VALUE / 2), "auto check disattivabile"); n++
+    val releasesJson = """[
+      {"tag_name":"v0.6.3-beta","prerelease":true,"draft":false,
+       "html_url":"https://github.com/Orkxrate/TapPrivacy/releases/tag/v0.6.3-beta",
+       "body":"SHA-256: 3c8e29afbe2bd849226f0c6e2e1eaa317593049e135ee691ebb1c090c803d822",
+       "assets":[{"name":"TapPrivacy-beta-0.6.3-vc21.apk","size":1910902,
+         "browser_download_url":"https://github.com/Orkxrate/TapPrivacy/releases/download/v0.6.3-beta/TapPrivacy-beta-0.6.3-vc21.apk"}]},
+      {"tag_name":"v0.7.0-beta","prerelease":true,"draft":false,
+       "html_url":"https://github.com/Orkxrate/TapPrivacy/releases/tag/v0.7.0-beta","body":"",
+       "assets":[{"name":"TapPrivacy-beta-0.7.0-vc30.apk","size":2000000,
+         "digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+         "browser_download_url":"https://github.com/Orkxrate/TapPrivacy/releases/download/v0.7.0-beta/TapPrivacy-beta-0.7.0-vc30.apk"},
+        {"name":"TapPrivacy-0.7.0-vc31.apk","size":2000000,
+         "browser_download_url":"https://github.com/Orkxrate/TapPrivacy/releases/download/v0.7.0-beta/TapPrivacy-0.7.0-vc31.apk"}]},
+      {"tag_name":"v9.9.9","prerelease":false,"draft":false,"body":"",
+       "assets":[{"name":"TapPrivacy-beta-9.9.9-vc99.apk","size":10,
+         "browser_download_url":"https://github.com/Orkxrate/TapPrivacy/releases/download/v9.9.9/TapPrivacy-beta-9.9.9-vc99.apk"}]}
+    ]"""
+    val picked = UpdatePolicy.pickRelease(releasesJson, 22)
+    eq(picked?.versionCode, 30, "update sceglie beta piu nuova")
+    eq(picked?.versionName, "0.7.0-beta", "update nome versione")
+    eq(picked?.sha256, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "update sha digest")
+    eq(UpdatePolicy.pickRelease(releasesJson, 30), null, "update mai downgrade/uguale")
+    eq(UpdatePolicy.pickRelease("non json", 22), null, "update json rotto null")
+    check(UpdatePolicy.verifyDownload(100, 100, "abc", "ABC"), "verify download ok"); n++
+    check(!UpdatePolicy.verifyDownload(100, 99, "", ""), "verify dimensione no"); n++
+    check(!UpdatePolicy.verifyDownload(100, 100, "abc", "def"), "verify sha no"); n++
+    check(UpdatePolicy.verifyApk("it.privacy.app", 30, 30, 22), "verify apk ok"); n++
+    check(!UpdatePolicy.verifyApk("altro.pkg", 30, 30, 22), "verify apk package no"); n++
+    check(!UpdatePolicy.verifyApk("it.privacy.app", 22, 22, 22), "verify apk downgrade no"); n++
+    check(UiLayoutPolicy.BUTTON_MIN_HEIGHT_DP >= 54 &&
+        UiLayoutPolicy.ROW_BUTTON_MIN_HEIGHT_DP >= 58 &&
+        UiLayoutPolicy.NAV_MIN_HEIGHT_DP == 46 &&
+        UiLayoutPolicy.WHOLE_TEXT_NO_CLIP, "tasti testo intero vc22"); n++
+    eq(I18n.text("es", "Aggiornamenti", "Updates"), "Actualizaciones", "i18n aggiornamenti es")
+    check(UiLayoutPolicy.NAV_PRESS_ANCHORED_BOTTOM && UiLayoutPolicy.NAV_NO_STATE_ELEVATION,
+        "pills nav premute non tagliate vc24"); n++
+    eq(I18n.text("it", "Sensori spenti · solo app scelte da te", "Sensors off · only your chosen apps"),
+        "Sensori spenti · solo app scelte da te", "notifica essenziale solo app scelte")
+    check(!I18n.text("it", "Sensori spenti · solo app scelte da te", "Sensors off · only your chosen apps").contains("Telefono"),
+        "notifica senza Telefono"); n++
+    eq(ForegroundNotificationPolicy.channelId(true), "privacy_switch_hidden", "notifica nascosta canale minimo")
+    eq(ForegroundNotificationPolicy.importance(true), 1, "notifica nascosta importance min")
+    check(!ForegroundNotificationPolicy.showBadge(true) &&
+        ForegroundNotificationPolicy.keepsServiceForeground(true),
+        "notifica nascosta servizio foreground vivo"); n++
+    check(AutomationPolicy.auditDue(0L, 1000L) && !AutomationPolicy.auditDue(1000L, 2000L) &&
+        AutomationPolicy.auditDue(1000L, 1000L + AutomationPolicy.RECONCILIATION_AUDIT_MS),
+        "audit reconciliation periodico vc27"); n++
+    check(AutomationPolicy.externalReopen(false, true, false, null) &&
+        !AutomationPolicy.externalReopen(false, true, true, null) &&
+        !AutomationPolicy.externalReopen(false, true, false, 123L) &&
+        !AutomationPolicy.externalReopen(true, true, false, null),
+        "riapertura esterna richiusura immediata vc27"); n++
+    check(AutomationPolicy.tickStale(1000L, 1000L + AutomationPolicy.TICK_STALE_MS) &&
+        !AutomationPolicy.tickStale(1000L, 2000L), "tick bloccato watchdog vc27"); n++
+    // Vc28 chiamata in arrivo + vocale WhatsApp: fg per activity, squillo, retry.
+    val fgT = ForegroundTracker()
+    fgT.onResumed("com.whatsapp", "HomeActivity", 1000)
+    fgT.onResumed("com.whatsapp", "Conversation", 2000)
+    fgT.onPaused("com.whatsapp", "HomeActivity", 2100)
+    eq(fgT.currentAt(2200), "com.whatsapp", "whatsapp transizione interna fg resta")
+    fgT.onResumed("com.google.android.dialer", "InCallActivity", 3000)
+    fgT.onPaused("com.google.android.dialer", "InCallActivity", 4000)
+    eq(fgT.currentAt(4100), "com.whatsapp", "fg fallback app ancora resumed")
+    fgT.onPaused("com.whatsapp", "Conversation", 5000)
+    eq(fgT.currentAt(5600), "com.whatsapp", "fg grazia transizione")
+    eq(fgT.currentAt(7000), null, "fg grazia scaduta null")
+    check(AutomationPolicy.callAudioActive(1) && AutomationPolicy.callAudioActive(2) &&
+        !AutomationPolicy.callAudioActive(3) && !AutomationPolicy.callAudioActive(0),
+        "squillo e in-call contano, communication da solo no vc28"); n++
+    check(AutomationPolicy.openBackoffMs(1) == 1000L && AutomationPolicy.openBackoffMs(9) == 5000L &&
+        AutomationPolicy.openRetryDue(1000L, 1500L, true) &&
+        !AutomationPolicy.openRetryDue(1000L, 1500L, false) &&
+        AutomationPolicy.openRetryDue(1000L, 3000L, false),
+        "retry apertura sensore rapido vc28"); n++
     println("TEST OK $n")
 }
