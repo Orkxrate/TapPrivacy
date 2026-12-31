@@ -43,7 +43,7 @@ fun main() {
     check(!PrivateServiceParser.looksLikeServiceResult("La tua spedizione arriva domani", false), "looks altra posta no"); n++
     check(PrivateServiceParser.looksLikeServiceResult("qualsiasi", true), "looks app whooming"); n++
     eq(BuildInfo.CHANNEL_MARKER, "privacy-channel:beta", "marker")
-    eq(BuildInfo.VERSION_LABEL, "0.6.9-beta vc28", "label vc28 beta")
+    eq(BuildInfo.VERSION_LABEL, "0.7.0-beta vc30", "label vc30 beta")
     check(!ThemeChromePolicy.resolveDark("light", true), "tema chiaro vince sistema scuro"); n++
     check(ThemeChromePolicy.resolveDark("dark", false), "tema scuro vince sistema chiaro"); n++
     check(ThemeChromePolicy.resolveDark("system", true), "tema sistema segue notte"); n++
@@ -333,5 +333,30 @@ fun main() {
         !AutomationPolicy.openRetryDue(1000L, 1500L, false) &&
         AutomationPolicy.openRetryDue(1000L, 3000L, false),
         "retry apertura sensore rapido vc28"); n++
+    // Vc30 squillo schermo bloccato: hold evento, non solo polling.
+    check(AutomationPolicy.ringHoldActive(AutomationPolicy.ringHoldUntil(1000L), 1000L) &&
+        !AutomationPolicy.ringHoldActive(AutomationPolicy.ringHoldUntil(1000L),
+            1000L + AutomationPolicy.RING_HOLD_MS),
+        "ring hold attivo poi scade vc30"); n++
+    check(AutomationPolicy.callDesired(false, AutomationPolicy.ringHoldUntil(1000L), 2000L) &&
+        !AutomationPolicy.callDesired(false, 0L, 2000L) &&
+        AutomationPolicy.callDesired(true, 0L, 2000L),
+        "chiamata desiderata da hold anche senza segnale audio vc30"); n++
+    check(AutomationPolicy.dialerCallNotification(
+            "com.google.android.dialer", "call", false, "com.google.android.dialer") &&
+        AutomationPolicy.dialerCallNotification(
+            "com.android.server.telecom", null, true, null) &&
+        !AutomationPolicy.dialerCallNotification(
+            "com.whatsapp", "msg", false, "com.google.android.dialer") &&
+        !AutomationPolicy.dialerCallNotification(
+            "com.google.android.dialer", "msg", false, "com.google.android.dialer"),
+        "notifica chiamata Telefono solo metadati vc30"); n++
+    check(AutomationPolicy.activeHoldSensors(
+            AutomationPolicy.ringHoldUntil(1000L), 2000L,
+            setOf(PrivPerm.MICROPHONE, PrivPerm.CAMERA, PrivPerm.LOCATION)) ==
+            setOf(PrivPerm.MICROPHONE, PrivPerm.CAMERA, PrivPerm.LOCATION) &&
+        AutomationPolicy.activeHoldSensors(1000L, 2000L,
+            setOf(PrivPerm.CAMERA)).isEmpty(),
+        "hold app scelta mic camera posizione lockscreen vc30"); n++
     println("TEST OK $n")
 }

@@ -18,11 +18,11 @@ KOTLINC="${KOTLINC:-$(command -v kotlinc || true)}"
 CHANNEL="${CHANNEL:-beta}"
 case "$CHANNEL" in beta|stable) ;; *) echo "CHANNEL deve essere beta o stable" >&2; exit 1;; esac
 if [ "$CHANNEL" = stable ]; then
-  VERSION_CODE="${VERSION_CODE:-29}"
-  VERSION_NAME="${VERSION_NAME:-1.0.1}"
+  VERSION_CODE="${VERSION_CODE:-31}"
+  VERSION_NAME="${VERSION_NAME:-1.0.2}"
 else
-  VERSION_CODE="${VERSION_CODE:-28}"
-  VERSION_NAME="${VERSION_NAME:-0.6.9-beta}"
+  VERSION_CODE="${VERSION_CODE:-30}"
+  VERSION_NAME="${VERSION_NAME:-0.7.0-beta}"
 fi
 OUT="${OUT_APK:-$SCRIPT_DIR/TapPrivacy-$VERSION_NAME-vc$VERSION_CODE.apk}"
 export PATH="$JAVA_HOME/bin:$PATH"
@@ -75,6 +75,9 @@ assert 'stopForeground' not in engine
 assert 'RECONCILIATION_AUDIT_MS' in (Path(os.environ['SCRIPT_DIR'])/'app/src/main/java/it/privacy/app/PrivacyRules.kt').read_text() and 'externalReopen' in engine and 'clearDumpCache' in engine
 assert 'stateListAnimator = null' in main and 'anchorBottom = true' in main
 assert 'ForegroundTracker' in engine and 'callAudioActive' in engine and 'openRetryDue' in engine
+assert 'onIncomingRing' in engine and 'ringHoldActive' in engine and 'RING_HOLD_MS' in (Path(os.environ['SCRIPT_DIR'])/'app/src/main/java/it/privacy/app/PrivacyRules.kt').read_text()
+assert 'onIncomingRing' in (Path(os.environ['SCRIPT_DIR'])/'app/src/main/java/it/privacy/app/ScreeningService.kt').read_text()
+assert 'WAKE_LOCK' in (Path(os.environ['SCRIPT_DIR'])/'app/src/main/AndroidManifest.xml').read_text()
 print('Layout Home/Altro/tasti + switch manuale + preload App/Registro/lingua + tema immersive + insets attach + update beta OK')
 PYEOF
 grep -q 'privacy-channel:beta' "$SCRIPT_DIR/app/src/main/java/it/privacy/app/PrivacyRules.kt"

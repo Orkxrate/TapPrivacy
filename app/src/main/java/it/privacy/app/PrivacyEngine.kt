@@ -297,10 +297,12 @@ object PrivacyEngine {
                 }
             }
             fgLastScan = now
-            val pm = ctx.getSystemService(PowerManager::class.java)
-            // Schermo spento: nessun fg per i sensori, ma tracker NON
-            // distrutto: alla chiamata in arrivo il fg serve subito dopo.
-            if (pm != null && !pm.isInteractive) null else fgTracker.currentAt(now)
+            // Vc30: tracker NON distrutto a schermo spento e fg grezzo
+            // restituito sempre; e il tick a decidere: a lockscreen il
+            // fg conta solo con squillo/hold o navigazione attiva, cosi
+            // app scelta in chiamata/video/navigazione tiene i sensori
+            // ma bloccare il telefono con app aperta li chiude.
+            fgTracker.currentAt(now)
         } catch (e: Throwable) { fgTracker.currentAt(System.currentTimeMillis()) }
     }
 
@@ -316,6 +318,80 @@ object PrivacyEngine {
             val am = ctx.getSystemService(AudioManager::class.java)
             am != null && AutomationPolicy.callAudioActive(am.mode)
         } catch (e: Exception) { false }
+    }
+
+    // Vc30: hold squillo da evento (screening/notifica/audio mode).
+    @Volatile private var ringHoldUntil: Long = 0L
+    @Volatile private var ringHoldSensors: Set<PrivPerm> = emptySet()
+    @Volatile private var lastRingTriggerAt: Long = 0L
+    @Volatile private var lastRingTriggerKey: String = ""
+
+    /**
+     * Squillo in arrivo, anche a schermo bloccato: apri SUBITO il
+     * microfono fuori dalla coda del tick (che puo essere occupato in
+     * dumpsys Shizuku) e tieni il hold, cosi il tick non lo richiude
+     * mentre squilla anche se isInCall/audio mode/foreground tacciono.
+     * Non bloccante: chi chiama (screening) deve rispondere in fretta.
+     */
+    fun onIncomingRing(
+        ctx: Context, source: String,
+        sensors: Set<PrivPerm> = setOf(PrivPerm.MICROPHONE),
+        chosenApp: Boolean = false
+    ) {
+        try {
+            val config = Store.loadPrivacy(ctx)
+            if (!config.enabled || !config.confirmed || !config.globalConfirmed) return
+            if (!config.phoneAutomation && !chosenApp) return
+            if (config.backend == PrivBackend.MANUAL) return
+            // Solo sensori gestiti globalmente: Telefono = microfono,
+            // app scelta = tutti i sensori scelti per lei.
+            val wanted = sensors.filter { config.globalEnabled(it) }.toSet()
+            if (wanted.isEmpty()) return
+            val now = System.currentTimeMillis()
+            if (!AutomationPolicy.ringHoldActive(ringHoldUntil, now))
+                ringHoldSensors = emptySet()
+            ringHoldSensors = ringHoldSensors + wanted
+            ringHoldUntil = AutomationPolicy.ringHoldUntil(now)
+            // Wakelock breve: a schermo spento/doze il tick Handler puo
+            // dormire; lo squillo deve completare apertura e hold.
+            try {
+                val pm = ctx.getSystemService(PowerManager::class.java)
+                pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "TapPrivacy:ring")
+                    ?.apply { setReferenceCounted(false) }
+                    ?.acquire(AutomationPolicy.RING_HOLD_MS + 5_000L)
+            } catch (e: Throwable) { }
+            val triggerKey = source + ":" +
+                wanted.map { it.name }.sorted().joinToString(",")
+            if (triggerKey == lastRingTriggerKey &&
+                now - lastRingTriggerAt < 3_000L) return
+            lastRingTriggerKey = triggerKey
+            lastRingTriggerAt = now
+            val appCtx = ctx.applicationContext
+            thread {
+                try {
+                    val cfg = Store.loadPrivacy(appCtx)
+                    val backend = PrivilegedExec.status(appCtx, cfg).active
+                    if (backend == null || backend == PrivBackend.MANUAL) {
+                        lastBackendProblem = "Chiamata in arrivo ma aiuto telefono non pronto: " +
+                            "sensori non aperti da Tap Privacy. Controlla Shizuku/root."
+                        return@thread
+                    }
+                    AutomationPolicy.openingOrder(wanted).forEach { perm ->
+                        applyGlobalVerified(appCtx, backend, perm, true,
+                            "Squillo/chiamata a schermo bloccato: ${perm.label.lowercase()} " +
+                                "aperto prima della risposta ($source)",
+                            force = true)
+                    }
+                } catch (e: Throwable) { }
+            }
+        } catch (e: Throwable) { }
+    }
+
+    /** Notifica chiamata sparita (fine/rifiutata/persa): chiudi il hold. */
+    fun clearRingHold(ctx: Context) {
+        try {
+            if (!callActive(ctx)) { ringHoldUntil = 0L; ringHoldSensors = emptySet() }
+        } catch (e: Throwable) { ringHoldUntil = 0L; ringHoldSensors = emptySet() }
     }
 
     private val tickBusy = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -711,13 +787,18 @@ object PrivacyEngine {
         ctx: Context,
         backend: PrivBackend,
         config: PrivacyConfig,
-        declared: Map<String, Set<PrivPerm>>
+        declared: Map<String, Set<PrivPerm>>,
+        deferCapture: Boolean = false
     ): PrivacySystemSnapshot {
         Store.privacySystemSnapshot(ctx)?.let { return it }
         legacySnapshot(ctx, config)?.let { legacy ->
             Store.savePrivacySystemSnapshot(ctx, legacy)
             return legacy
         }
+        // Vc30: cattura snapshot costosa mai mentre squilla/in chiamata:
+        // bloccava il tick e il microfono si apriva dopo la risposta.
+        // Placeholder NON salvato; cattura vera al tick dopo la chiamata.
+        if (deferCapture) return PrivacySystemSnapshot(createdAt = 0L, complete = false)
         return captureCompleteSnapshot(ctx, backend, config, declared)
     }
 
@@ -762,7 +843,16 @@ object PrivacyEngine {
         try {
             val config = Store.loadPrivacy(ctx)
             val backend = PrivilegedExec.status(ctx, config).active
-            val fg = foregroundPackage(ctx)
+            val fgRaw = foregroundPackage(ctx)
+            // Vc30 lockscreen: fg app scelta conta solo con squillo/hold
+            // o navigazione attiva; altrimenti bloccare il telefono
+            // chiude i sensori come prima.
+            val interactive = try {
+                ctx.getSystemService(PowerManager::class.java)?.isInteractive != false
+            } catch (e: Throwable) { true }
+            val fg = if (interactive ||
+                AutomationPolicy.ringHoldActive(ringHoldUntil, System.currentTimeMillis()) ||
+                (fgRaw != null && fgRaw in Store.navActivePkgs(ctx))) fgRaw else null
             lastForegroundPkg = fg
             val activeAutomation = config.enabled && config.confirmed && config.globalConfirmed &&
                 config.backend != PrivBackend.MANUAL
@@ -792,10 +882,19 @@ object PrivacyEngine {
             val declared = extra.associateWith { declaredForPackage(ctx, it) }.toMutableMap()
             val dialer = try { ctx.getSystemService(TelecomManager::class.java)?.defaultDialerPackage } catch (e: Throwable) { null }
             if (dialer != null) declared[dialer] = declaredForPackage(ctx, dialer)
+            // Vc30: segnale chiamata + hold squillo PRIMA di snapshot e
+            // desired. Hold rinfrescato finche un segnale vivo esiste;
+            // a schermo bloccato puo essere l'unico segnale vero.
+            val tickNow = System.currentTimeMillis()
+            val callSignal = callActive(ctx)
+            if (callSignal) ringHoldUntil =
+                maxOf(ringHoldUntil, AutomationPolicy.ringHoldUntil(tickNow))
+            val callNow = AutomationPolicy.callDesired(callSignal, ringHoldUntil, tickNow)
             // Snapshot solo toggle globali prima prima modifica.
-            var snapshot = ensureSystemSnapshot(ctx, backend, config, declared)
+            var snapshot = ensureSystemSnapshot(ctx, backend, config, declared,
+                deferCapture = callNow)
             var snapshotProblem = ""
-            if (!snapshot.legacy && !snapshot.isCompleteNow) {
+            if (!snapshot.legacy && !snapshot.isCompleteNow && !callNow) {
                 // Vc27: snapshot incompleto NON blocca più ogni tick.
                 // Prima: return permanente, sistema riacceso restava acceso.
                 // Riprova snapshot al massimo ogni 60s, reconciliation continua.
@@ -809,10 +908,24 @@ object PrivacyEngine {
                     snapshot.unknownGlobals.joinToString(", ") { it.label } +
                     " non leggibile. Sensori comunque ricontrollati e richiusi."
             }
-            val desired = PrivacyRules.globalDesired(
-                config, declared, fg, callActive(ctx), dialer ?: fg,
+            var desired = PrivacyRules.globalDesired(
+                config, declared, fg, callNow, dialer ?: fg,
                 Store.navActivePkgs(ctx), setOfNotNull(dialer), noOpenPkgs(ctx)
             )
+            // Vc30: hold squillo tiene TUTTI i sensori scelti app/Telefono
+            // (microfono, fotocamera, posizione) anche a lockscreen,
+            // dove foreground e segnali audio possono tacere.
+            val heldSensors = AutomationPolicy.activeHoldSensors(
+                ringHoldUntil, tickNow, ringHoldSensors)
+                .filter { config.globalEnabled(it) }
+            if (heldSensors.isNotEmpty()) {
+                desired = desired.copy(sensors = desired.sensors +
+                    heldSensors.associateWith {
+                        "Chiamata/squillo a schermo bloccato: sensore scelto tenuto aperto"
+                    })
+            } else if (!AutomationPolicy.ringHoldActive(ringHoldUntil, tickNow)) {
+                ringHoldSensors = emptySet()
+            }
             val desiredChanged = desired.sensors != lastDesiredSensors
             lastDesiredSensors = desired.sensors
             val globalPending = Store.privacyGlobalPending(ctx).toMutableMap()
@@ -1284,6 +1397,9 @@ object PrivacyEngine {
 
 class PrivacySwitchService : Service() {
     private val handler = Handler(Looper.getMainLooper())
+    // Vc30: cambio audio mode = evento squillo/in-call immediato, senza
+    // aspettare il polling del tick a schermo bloccato.
+    private var audioModeListener: AudioManager.OnModeChangedListener? = null
     private var running = false
     private val tickRunning = java.util.concurrent.atomic.AtomicBoolean(false)
     private var skippedTicks = 0
@@ -1312,6 +1428,18 @@ class PrivacySwitchService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForegroundNotification()
+        if (Build.VERSION.SDK_INT >= 31 && audioModeListener == null) {
+            try {
+                val listener = AudioManager.OnModeChangedListener { mode ->
+                    if (AutomationPolicy.callAudioActive(mode))
+                        PrivacyEngine.onIncomingRing(this@PrivacySwitchService, "audio")
+                }
+                getSystemService(AudioManager::class.java)
+                    ?.addOnModeChangedListener(
+                        java.util.concurrent.Executor { r -> handler.post(r) }, listener)
+                audioModeListener = listener
+            } catch (e: Throwable) { }
+        }
         if (!running) {
             running = true
             handler.post(loop)
@@ -1322,6 +1450,15 @@ class PrivacySwitchService : Service() {
     override fun onDestroy() {
         running = false
         handler.removeCallbacks(loop)
+        if (Build.VERSION.SDK_INT >= 31) {
+            try {
+                audioModeListener?.let {
+                    getSystemService(AudioManager::class.java)
+                        ?.removeOnModeChangedListener(it)
+                }
+            } catch (e: Throwable) { }
+            audioModeListener = null
+        }
         // Ultimo giro di pulizia: se Privacy è spenta revoca il tracciato.
         thread { try { PrivacyEngine.tick(this@PrivacySwitchService) } catch (e: Throwable) { } }
         super.onDestroy()

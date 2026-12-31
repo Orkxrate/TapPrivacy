@@ -48,8 +48,8 @@ object BuildInfo {
     const val STABLE_CHANNEL = false
     const val CHANNEL = "beta"
     const val CHANNEL_MARKER = "privacy-channel:beta"
-    const val VERSION_CODE = 28
-    const val VERSION_LABEL = "0.6.9-beta vc28"
+    const val VERSION_CODE = 30
+    const val VERSION_LABEL = "0.7.0-beta vc30"
 }
 
 /**
@@ -204,6 +204,35 @@ object AutomationPolicy {
     // conta come chiamata (microfono aperto prima di rispondere).
     // 3=MODE_IN_COMMUNICATION da solo no: un'app VoIP puo lasciarlo impostato.
     fun callAudioActive(audioMode: Int): Boolean = audioMode == 1 || audioMode == 2
+    // Vc30 schermo bloccato: isInCall puo restare falso mentre squilla,
+    // AudioManager.mode puo non diventare RINGTONE (silenzioso/vibrazione)
+    // e il foreground e null a schermo spento: il solo polling arrivava
+    // dopo la risposta e Android chiedeva di sbloccare il microfono.
+    // Ora lo squillo e un evento (CallScreeningService, notifica Telefono,
+    // cambio audio mode) che apre subito il microfono e tiene un hold:
+    // il tick lo considera chiamata finche non scade o la notifica
+    // chiamata sparisce. Rinfrescato finche un segnale chiamata e vivo.
+    const val RING_HOLD_MS = 60_000L
+    fun ringHoldUntil(now: Long): Long = now + RING_HOLD_MS
+    fun ringHoldActive(until: Long, now: Long): Boolean = until > now
+    fun callDesired(callActive: Boolean, ringHoldUntil: Long, now: Long): Boolean =
+        callActive || ringHoldActive(ringHoldUntil, now)
+    // Vc30 app scelte a lockscreen: hold non solo microfono Telefono.
+    // Chiamata/notifica app scelta tiene aperti TUTTI i sensori scelti
+    // per quell'app (microfono, fotocamera, posizione), finche hold vivo.
+    fun activeHoldSensors(until: Long, now: Long, held: Set<PrivPerm>): Set<PrivPerm> =
+        if (ringHoldActive(until, now)) held else emptySet()
+    /** Notifica chiamata Telefono dai soli metadati, contenuto mai letto. */
+    fun dialerCallNotification(pkg: String?, category: String?, hasFullScreen: Boolean,
+                               defaultDialer: String?): Boolean {
+        if (pkg.isNullOrBlank()) return false
+        if (category != "call" && !hasFullScreen) return false
+        if (pkg in setOf("com.android.systemui", "com.android.settings",
+                "com.android.permissioncontroller",
+                "com.google.android.permissioncontroller")) return false
+        return pkg == defaultDialer || pkg.contains("dialer") ||
+            pkg.contains("telecom") || pkg.contains("incallui")
+    }
 }
 
 /**

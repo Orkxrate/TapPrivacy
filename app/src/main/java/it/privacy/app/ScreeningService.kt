@@ -34,6 +34,12 @@ class ScreeningService : CallScreeningService() {
             CallAction.SILENCE -> builder.setSilenceCall(true).setSkipNotification(false)
             CallAction.PASS -> { }
         }
+        // Vc30: screening e il segnale piu precoce, anche a schermo
+        // bloccato e prima dello squillo vero. Apri microfono ora
+        // (async, non blocca la risposta allo screening), mai se la
+        // chiamata viene bloccata/rifiutata dal filtro.
+        if (decision.action != CallAction.BLOCK)
+            PrivacyEngine.onIncomingRing(this, "screening")
         respondToCall(details, builder.build())
         if (decision.action != CallAction.PASS) {
             val shown = CallRules.normalize(raw).ifEmpty { "Numero privato" }

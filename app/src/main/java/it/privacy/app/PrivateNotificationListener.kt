@@ -7,6 +7,7 @@ import android.net.Uri
 import android.provider.ContactsContract
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import android.telecom.TelecomManager
 
 /**
  * Listener OPZIONALE, due soli usi scelti dall'utente:
@@ -22,9 +23,61 @@ class PrivateNotificationListener : NotificationListenerService() {
             if (sbn == null) return
             val pkg = sbn.packageName ?: return
             if (pkg == packageName) return
+            handleRingTrigger(sbn, pkg)
             handleAppCall(sbn, pkg)
             handlePrivateImport(sbn, pkg)
         } catch (e: Exception) { /* mai crashare per una notifica */ }
+    }
+
+    /**
+     * Vc30 squillo a schermo bloccato: notifica chiamata Telefono o di
+     * app scelta con microfono = apri microfono subito. Solo metadati
+     * (categoria/full-screen/package), contenuto mai letto qui.
+     * Indipendente dal filtro chiamate app: serve all'automatizzazione.
+     */
+    private fun handleRingTrigger(sbn: StatusBarNotification, pkg: String) {
+        val notification = sbn.notification ?: return
+        val dialer = try {
+            getSystemService(TelecomManager::class.java)?.defaultDialerPackage
+        } catch (e: Throwable) { null }
+        if (AutomationPolicy.dialerCallNotification(
+                pkg, notification.category,
+                notification.fullScreenIntent != null, dialer)) {
+            PrivacyEngine.onIncomingRing(this, "notifica Telefono")
+            return
+        }
+        val rule = Store.loadPrivacy(this).rules.firstOrNull { it.pkg == pkg } ?: return
+        // Vc30: app scelta a lockscreen apre TUTTI i sensori scelti
+        // per lei (microfono, fotocamera, posizione), non solo mic.
+        if (rule.perms().isEmpty()) return
+        if (!AppCallRules.metadataLooksLikeCall(
+                notification.category,
+                notification.fullScreenIntent != null,
+                notification.channelId)) return
+        PrivacyEngine.onIncomingRing(this, "notifica app scelta",
+            sensors = rule.perms().toSet(), chosenApp = true)
+    }
+
+    override fun onNotificationRemoved(sbn: StatusBarNotification?) {
+        try {
+            if (sbn == null) return
+            val pkg = sbn.packageName ?: return
+            val notification = sbn.notification ?: return
+            val dialer = try {
+                getSystemService(TelecomManager::class.java)?.defaultDialerPackage
+            } catch (e: Throwable) { null }
+            val chosenMic = Store.loadPrivacy(this).rules
+                .any { it.pkg == pkg && it.perms().isNotEmpty() }
+            if (AutomationPolicy.dialerCallNotification(
+                    pkg, notification.category,
+                    notification.fullScreenIntent != null, dialer) ||
+                (chosenMic && AppCallRules.metadataLooksLikeCall(
+                    notification.category,
+                    notification.fullScreenIntent != null,
+                    notification.channelId))) {
+                PrivacyEngine.clearRingHold(this)
+            }
+        } catch (e: Exception) { }
     }
 
     private fun appLabel(pkg: String): String = try {
