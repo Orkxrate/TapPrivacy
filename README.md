@@ -19,9 +19,18 @@ annoying. Tap Privacy makes them clear and automatic:
   every app; deselected = sensor back on immediately.
 - **Per-app automation, your choice:** only the apps you pick recall
   the sensors you select while they are in the foreground (Phone
-  recalls only the microphone by default); when the app closes, the
-  sensor turns off again. Only Android's native global toggles are
-  moved: app permissions are never removed or restored as a mechanism.
+  recalls only the microphone by default, with its own switch in
+  Apps); when the app closes, the sensor turns off again. "Never
+  automatic" exceptions are respected also during calls. Background
+  navigation (for example Maps with the screen off) keeps location
+  only for a chosen app with location selected, using the ongoing
+  navigation notification category as the real signal: this needs
+  notification access, and only the category is read, never the
+  content. Only Android's native global toggles are moved: app
+  permissions are never removed or restored as a mechanism. The
+  ongoing notification and Home always show the real system state:
+  if Shizuku/root stops, they say so instead of claiming sensors
+  are off.
 - **Call filter** (not anti-spam): a single number or contact, unknown
   numbers and private/anonymous numbers, with Pass / Silence / Block;
   contacts and emergencies always pass. A private number cannot be
@@ -30,11 +39,16 @@ annoying. Tap Privacy makes them clear and automatic:
   that arrives from a notification or email source you choose, or pasted
   by hand. No API, login or scraping.
 - **App calls:** for WhatsApp and other apps you choose, Pass / Silence /
-  Block the call notification only — messages are never read. This is
+  Block the call notification only — messages are never read. A
+  silenced or blocked app call never opens the sensors. This is
   not a real phone-call rejection: the call inside the other app can
   continue until the caller hangs up or you answer or decline there.
 - **Restore and backup** in Settings: snapshot, "Restore everything as
-  before", export/import rule backups, reset rules.
+  before", export/import rule backups, reset rules. The automatic
+  safety copy saves the global sensors as they were and is never
+  overwritten by itself; replacing it is an explicit choice. After a
+  restore, automation stays off until you turn it on again in Apps:
+  selecting a sensor by hand does not restart the whole automation.
 - **Support:** bug report, email support and donations, like Krylo
   Manager (email `app.krylo@gmail.com`).
 

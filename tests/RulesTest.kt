@@ -43,7 +43,7 @@ fun main() {
     check(!PrivateServiceParser.looksLikeServiceResult("La tua spedizione arriva domani", false), "looks altra posta no"); n++
     check(PrivateServiceParser.looksLikeServiceResult("qualsiasi", true), "looks app whooming"); n++
     eq(BuildInfo.CHANNEL_MARKER, "privacy-channel:beta", "marker")
-    eq(BuildInfo.VERSION_LABEL, "0.7.0-beta vc30", "label vc30 beta")
+    eq(BuildInfo.VERSION_LABEL, "0.7.1-beta vc33", "label vc33 beta")
     check(!ThemeChromePolicy.resolveDark("light", true), "tema chiaro vince sistema scuro"); n++
     check(ThemeChromePolicy.resolveDark("dark", false), "tema scuro vince sistema chiaro"); n++
     check(ThemeChromePolicy.resolveDark("system", true), "tema sistema segue notte"); n++
@@ -358,5 +358,132 @@ fun main() {
         AutomationPolicy.activeHoldSensors(1000L, 2000L,
             setOf(PrivPerm.CAMERA)).isEmpty(),
         "hold app scelta mic camera posizione lockscreen vc30"); n++
+
+    // --- Audit 2 gennaio 2027: 7 P1 ---
+    // P1-1 notifica/stato veri, mai falso "sensori spenti".
+    val managedAll = setOf(PrivPerm.CAMERA, PrivPerm.MICROPHONE, PrivPerm.LOCATION)
+    val allOff = mapOf(PrivPerm.CAMERA to false, PrivPerm.MICROPHONE to false, PrivPerm.LOCATION to false)
+    eq(ForegroundNotificationPolicy.statusKey(true, true, managedAll, allOff, false),
+        "all_off", "P1-1 tutti spenti veri")
+    eq(ForegroundNotificationPolicy.statusKey(true, true, managedAll,
+        allOff + (PrivPerm.MICROPHONE to true), false),
+        "some_open", "P1-1 microfono aperto non dice spenti")
+    eq(ForegroundNotificationPolicy.statusKey(true, false, managedAll, allOff, false),
+        "helper_not_ready", "P1-1 Shizuku morto visibile")
+    eq(ForegroundNotificationPolicy.statusKey(true, true, managedAll,
+        allOff + (PrivPerm.CAMERA to null), false),
+        "unknown", "P1-1 stato non leggibile")
+    eq(ForegroundNotificationPolicy.statusKey(true, true, managedAll, allOff, true),
+        "check_problem", "P1-1 problema aperto visibile")
+    eq(ForegroundNotificationPolicy.statusKey(false, true, managedAll, allOff, false),
+        "automation_off", "P1-1 automatizzazione spenta")
+    eq(ForegroundNotificationPolicy.openSensors(managedAll,
+        allOff + (PrivPerm.MICROPHONE to true)), listOf(PrivPerm.MICROPHONE),
+        "P1-1 elenco sensori aperti veri")
+    // P1-2 chiamata app da bloccare/silenziare non apre sensori.
+    check(AppCallRules.opensSensors(CallAction.PASS) &&
+        !AppCallRules.opensSensors(CallAction.SILENCE) &&
+        !AppCallRules.opensSensors(CallAction.BLOCK), "P1-2 solo PASS apre sensori"); n++
+    check(AppCallRules.suppressionActive(2000L, 1000L) &&
+        !AppCallRules.suppressionActive(1000L, 1000L), "P1-2 soppressione segnale audio"); n++
+    eq(AppCallRules.callTextKind("Mario", "Chiamata vocale in arrivo"),
+        AppCallRules.CallTextKind.INCOMING, "P1-2 incoming")
+    eq(AppCallRules.callTextKind("Mario", "Chiamata in corso"),
+        AppCallRules.CallTextKind.ONGOING, "P1-2 ongoing dopo risposta")
+    eq(AppCallRules.callTextKind("Mario", "Chiamata persa"),
+        AppCallRules.CallTextKind.MISSED, "P1-2 missed non apre")
+    // P1-3 eccezione mai-automatico anche in chiamata + phoneAutomation.
+    val excCallCfg = globalCfg.copy(
+        rules = listOf(PrivacyRule("com.whatsapp", "WhatsApp", camera = true, microphone = true)),
+        exceptions = listOf(PrivacyRule("com.whatsapp", "WhatsApp", microphone = true)))
+    val excCall = PrivacyRules.globalDesired(excCallCfg, emptyMap(), null, true,
+        "com.whatsapp", emptySet(), emptySet(), emptySet())
+    check(PrivPerm.MICROPHONE !in excCall.sensors && PrivPerm.CAMERA in excCall.sensors,
+        "P1-3 eccezione microfono rispettata in chiamata"); n++
+    val phoneOffCfg = globalCfg.copy(phoneAutomation = false)
+    val phoneOff = PrivacyRules.globalDesired(phoneOffCfg, emptyMap(), null, true,
+        "com.google.android.dialer", emptySet(),
+        setOf("com.google.android.dialer"), emptySet())
+    check(phoneOff.sensors.isEmpty(), "P1-3 phoneAutomation off niente microfono Telefono"); n++
+    val waNoMicCfg = globalCfg.copy(
+        rules = listOf(PrivacyRule("com.whatsapp", "WhatsApp", camera = true)))
+    val waNoMic = PrivacyRules.globalDesired(waNoMicCfg, emptyMap(), null, true,
+        "com.whatsapp", emptySet(), emptySet(), emptySet())
+    check(PrivPerm.MICROPHONE !in waNoMic.sensors && PrivPerm.CAMERA in waNoMic.sensors,
+        "P1-3 phoneAutomation non apre microfono app senza regola mic"); n++
+    eq(PrivacyRules.callSensorsAllowed(excCallCfg, "com.whatsapp",
+        setOf(PrivPerm.MICROPHONE, PrivPerm.CAMERA)), setOf(PrivPerm.CAMERA),
+        "P1-3 squillo filtrato da eccezione")
+    val dialerExcCfg = globalCfg.copy(exceptions = listOf(
+        PrivacyRule("com.google.android.dialer", "Telefono", microphone = true)))
+    check(PrivacyRules.callSensorsAllowed(dialerExcCfg, null,
+        setOf(PrivPerm.MICROPHONE)).isEmpty(),
+        "P1-3 eccezione Telefono con package non risolto"); n++
+    // P1-4 snapshot originale mai sovrascritto in automatico, testo vero.
+    check(SnapshotPolicy.shouldAutoCapture(false) &&
+        !SnapshotPolicy.shouldAutoCapture(true), "P1-4 cattura auto solo prima volta"); n++
+    check(!SnapshotPolicy.shouldReplace(true, false) &&
+        SnapshotPolicy.shouldReplace(true, true) &&
+        SnapshotPolicy.shouldReplace(false, false), "P1-4 sostituzione solo esplicita"); n++
+    val snapNoConsents = PrivacySystemSnapshot(createdAt = 123L, complete = true,
+        global = mapOf(PrivPerm.CAMERA to true, PrivPerm.MICROPHONE to true,
+            PrivPerm.LOCATION to true), entries = emptyList())
+    check(snapNoConsents.summary("it").contains("Nessun consenso app salvato") &&
+        !snapNoConsents.summary("it").contains("consensi di 0 app"),
+        "P1-4 testo consensi vero zero"); n++
+    check(snapNoConsents.summary("en").contains("No app consents saved") &&
+        snapNoConsents.summary("de").contains("Keine App-Zustimmungen"),
+        "P1-4 summary localizzata"); n++
+    check(!PrivacyRestoreOutcome(0, listOf("x"), false).simpleText()
+        .contains("Rimetti consensi"), "P1-4 niente bulk senza UI nel testo"); n++
+    // P1-5 dopo Ripristina selezionare un sensore non riaccende automatizzazione.
+    check(!SensorSwitchPolicy.automationAfterManual(true, false) &&
+        SensorSwitchPolicy.automationAfterManual(false, false) &&
+        !SensorSwitchPolicy.automationAfterManual(false, true),
+        "P1-5 switch manuale dopo ripristina"); n++
+    check(SensorSwitchPolicy.canEnableAutomation(false) &&
+        !SensorSwitchPolicy.canEnableAutomation(true),
+        "P1-5 automatizzazione richiede sensore selezionato"); n++
+    // P1-6 navigazione background da notifica ongoing vera.
+    check(NavigationPolicy.isNavigation("navigation", true) &&
+        NavigationPolicy.isNavigation("transport", true) &&
+        !NavigationPolicy.isNavigation("navigation", false) &&
+        !NavigationPolicy.isNavigation("msg", true),
+        "P1-6 segnale navigazione ongoing"); n++
+    check(NavigationPolicy.active(1000L, 2000L) &&
+        !NavigationPolicy.active(0L, 2000L) &&
+        !NavigationPolicy.active(1000L, 1000L + NavigationPolicy.MAX_AGE_MS + 1),
+        "P1-6 navigazione scaduta non tiene posizione"); n++
+    val navCfg = globalCfg.copy(rules = listOf(
+        PrivacyRule("com.google.android.apps.maps", "Maps", location = true)))
+    val navDesired = PrivacyRules.globalDesired(navCfg, emptyMap(), null, false,
+        null, setOf("com.google.android.apps.maps"), emptySet(), emptySet())
+    eq(navDesired.sensors.keys, setOf(PrivPerm.LOCATION),
+        "P1-6 Maps background tiene posizione")
+    // P1-7 updater riconosce nome APK da build.sh e nome pubblicato.
+    check(UpdatePolicy.isBetaAsset("TapPrivacy-0.7.1-beta-vc33.apk") &&
+        UpdatePolicy.isBetaAsset("TapPrivacy-beta-0.7.1-vc33.apk") &&
+        !UpdatePolicy.isBetaAsset("TapPrivacy-1.0.3-vc32.apk"),
+        "P1-7 nomi asset beta build.sh/pubblicato, stable escluso"); n++
+    eq(UpdatePolicy.betaVersionName("TapPrivacy-0.7.1-beta-vc33.apk"),
+        "0.7.1-beta", "P1-7 versione da nome build.sh")
+    eq(UpdatePolicy.betaVersionName("TapPrivacy-beta-0.7.1-vc33.apk"),
+        "0.7.1-beta", "P1-7 versione da nome pubblicato")
+    val buildNameJson = """[{"tag_name":"v0.7.1-beta","prerelease":true,"draft":false,
+      "html_url":"https://github.com/Orkxrate/TapPrivacy/releases/tag/v0.7.1-beta","body":"",
+      "assets":[{"name":"TapPrivacy-0.7.1-beta-vc33.apk","size":2000000,
+        "browser_download_url":"https://github.com/Orkxrate/TapPrivacy/releases/download/v0.7.1-beta/TapPrivacy-0.7.1-beta-vc33.apk"}]}]"""
+    eq(UpdatePolicy.pickRelease(buildNameJson, 32)?.versionCode, 33,
+        "P1-7 pickRelease nome build.sh")
+    // Nuove stringhe tradotte in tutte le lingue spedite.
+    listOf("es", "fr", "de", "pt").forEach { lang ->
+        check(I18n.text(lang, "X", "Phone: microphone on calls") !=
+            "Phone: microphone on calls", "i18n phone switch $lang"); n++
+        check(I18n.text(lang, "X", "Chosen-app automation") !=
+            "Chosen-app automation", "i18n automation switch $lang"); n++
+        check(I18n.text(lang, "X", "Shizuku/root not ready · sensors may stay as they are") !=
+            "Shizuku/root not ready · sensors may stay as they are",
+            "i18n notifica aiuto morto $lang"); n++
+    }
     println("TEST OK $n")
 }

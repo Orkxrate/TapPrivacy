@@ -133,6 +133,27 @@ object AppCallRules {
         return listOf("call", "voip", "incoming", "chiamat").any { it in ch }
     }
 
+    /** Solo una chiamata che passa il filtro può aprire i sensori. */
+    fun opensSensors(action: CallAction): Boolean = action == CallAction.PASS
+
+    // Chiamata app silenziata/bloccata: il segnale audio da solo non deve
+    // aprire il microfono finché quella chiamata squilla.
+    const val SUPPRESS_MS = 10L * 60 * 1000
+    fun suppressionActive(until: Long, now: Long): Boolean = until > now
+
+    enum class CallTextKind { INCOMING, ONGOING, MISSED, UNKNOWN }
+    fun callTextKind(title: String, text: String): CallTextKind {
+        val s = (title + " " + text).lowercase()
+        if (listOf("chiamata persa", "missed call", "llamada perdida",
+                "appel manqué", "verpasster anruf", "chamada perdida").any { it in s })
+            return CallTextKind.MISSED
+        if (listOf("chiamata in corso", "ongoing call", "llamada en curso",
+                "appel en cours", "laufender anruf", "chamada em curso").any { it in s })
+            return CallTextKind.ONGOING
+        return if (isIncomingCallText(title, text)) CallTextKind.INCOMING
+            else CallTextKind.UNKNOWN
+    }
+
     fun isIncomingCallText(title: String, text: String): Boolean {
         val s = (title + " " + text).lowercase()
         val missed = listOf("chiamata persa", "missed call", "llamada perdida",

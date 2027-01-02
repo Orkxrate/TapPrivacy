@@ -306,23 +306,28 @@ object PrivacyEngine {
         } catch (e: Throwable) { fgTracker.currentAt(System.currentTimeMillis()) }
     }
 
+    /** Chiamata telefonica vera (Telecom), distinta dal segnale audio. */
+    fun phoneCallActive(ctx: Context): Boolean = try {
+        val tm = ctx.getSystemService(TelecomManager::class.java)
+        Build.VERSION.SDK_INT >= 31 && tm != null && tm.isInCall
+    } catch (e: Throwable) { false }
+
+    fun audioCallActive(ctx: Context): Boolean = try {
+        val am = ctx.getSystemService(AudioManager::class.java)
+        am != null && AutomationPolicy.callAudioActive(am.mode)
+    } catch (e: Exception) { false }
+
     fun callActive(ctx: Context): Boolean {
         // Vc28: squillo = chiamata. Telecom isInCall puo essere falso
         // mentre squilla e il dialer puo stare sotto SystemUI/lockscreen:
         // senza questo il microfono si apriva solo dopo la risposta.
-        try {
-            val tm = ctx.getSystemService(TelecomManager::class.java)
-            if (Build.VERSION.SDK_INT >= 31 && tm != null && tm.isInCall) return true
-        } catch (e: Throwable) { }
-        return try {
-            val am = ctx.getSystemService(AudioManager::class.java)
-            am != null && AutomationPolicy.callAudioActive(am.mode)
-        } catch (e: Exception) { false }
+        return phoneCallActive(ctx) || audioCallActive(ctx)
     }
 
     // Vc30: hold squillo da evento (screening/notifica/audio mode).
     @Volatile private var ringHoldUntil: Long = 0L
     @Volatile private var ringHoldSensors: Set<PrivPerm> = emptySet()
+    @Volatile private var ringHoldPkg: String? = null
     @Volatile private var lastRingTriggerAt: Long = 0L
     @Volatile private var lastRingTriggerKey: String = ""
 
@@ -336,21 +341,31 @@ object PrivacyEngine {
     fun onIncomingRing(
         ctx: Context, source: String,
         sensors: Set<PrivPerm> = setOf(PrivPerm.MICROPHONE),
-        chosenApp: Boolean = false
+        chosenApp: Boolean = false,
+        pkg: String? = null
     ) {
         try {
             val config = Store.loadPrivacy(ctx)
             if (!config.enabled || !config.confirmed || !config.globalConfirmed) return
             if (!config.phoneAutomation && !chosenApp) return
             if (config.backend == PrivBackend.MANUAL) return
-            // Solo sensori gestiti globalmente: Telefono = microfono,
-            // app scelta = tutti i sensori scelti per lei.
-            val wanted = sensors.filter { config.globalEnabled(it) }.toSet()
+            // Chiamata app silenziata/bloccata dal filtro: il solo segnale
+            // audio non apre i sensori (screening/Telefono vero esclusi).
+            if (source == "audio" && Store.suppressedAppCallActive(ctx) &&
+                !phoneCallActive(ctx)) return
+            val effectivePkg = pkg ?: if (!chosenApp) try {
+                ctx.getSystemService(TelecomManager::class.java)?.defaultDialerPackage
+            } catch (e: Throwable) { null } else null
+            // Solo sensori gestiti globalmente e mai in eccezione
+            // "mai automatico" per quell'app, anche in chiamata.
+            val wanted = PrivacyRules.callSensorsAllowed(config, effectivePkg, sensors)
             if (wanted.isEmpty()) return
             val now = System.currentTimeMillis()
-            if (!AutomationPolicy.ringHoldActive(ringHoldUntil, now))
-                ringHoldSensors = emptySet()
+            if (!AutomationPolicy.ringHoldActive(ringHoldUntil, now)) {
+                ringHoldSensors = emptySet(); ringHoldPkg = null
+            }
             ringHoldSensors = ringHoldSensors + wanted
+            if (effectivePkg != null) ringHoldPkg = effectivePkg
             ringHoldUntil = AutomationPolicy.ringHoldUntil(now)
             // Wakelock breve: a schermo spento/doze il tick Handler puo
             // dormire; lo squillo deve completare apertura e hold.
@@ -390,8 +405,12 @@ object PrivacyEngine {
     /** Notifica chiamata sparita (fine/rifiutata/persa): chiudi il hold. */
     fun clearRingHold(ctx: Context) {
         try {
-            if (!callActive(ctx)) { ringHoldUntil = 0L; ringHoldSensors = emptySet() }
-        } catch (e: Throwable) { ringHoldUntil = 0L; ringHoldSensors = emptySet() }
+            if (!callActive(ctx)) {
+                ringHoldUntil = 0L; ringHoldSensors = emptySet(); ringHoldPkg = null
+            }
+        } catch (e: Throwable) {
+            ringHoldUntil = 0L; ringHoldSensors = emptySet(); ringHoldPkg = null
+        }
     }
 
     private val tickBusy = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -414,7 +433,6 @@ object PrivacyEngine {
     @Volatile private var lastSystemCheckAt: Long = 0L
     @Volatile private var tickBusySince: Long = 0L
     @Volatile private var lastAuditAt: Long = 0L
-    @Volatile private var lastSnapshotRetryAt: Long = 0L
     private var noOpenCache: Set<String> = emptySet()
     private var noOpenCacheAt: Long = 0L
     private var actualCache: Set<GrantKey> = emptySet()
@@ -733,8 +751,14 @@ object PrivacyEngine {
         ctx: Context,
         backend: PrivBackend,
         config: PrivacyConfig,
-        declared: Map<String, Set<PrivPerm>>
+        declared: Map<String, Set<PrivPerm>>,
+        explicitUserRequest: Boolean = false
     ): PrivacySystemSnapshot {
+        // La copia "come prima" originale non si sovrascrive da sola:
+        // sostituzione solo su richiesta esplicita dell'utente.
+        val existing = Store.privacySystemSnapshot(ctx)
+        if (existing != null &&
+            !SnapshotPolicy.shouldReplace(true, explicitUserRequest)) return existing
         val global = PrivPerm.values().associateWith { perm ->
             PrivilegedExec.globalOpen(ctx, backend, perm)
         }
@@ -815,7 +839,8 @@ object PrivacyEngine {
             }
             val extra = (config.rules + config.exceptions).map { it.pkg }.toSet()
             val declared = declaredLauncherApps(ctx, extra)
-            val snapshot = captureCompleteSnapshot(ctx, backend, config, declared)
+            val snapshot = captureCompleteSnapshot(ctx, backend, config, declared,
+                explicitUserRequest = true)
             return snapshot.summary() + if (snapshot.isCompleteNow)
                 ". Puoi ripristinare tutto come ora." else
                 ". Alcuni sensori non sono leggibili: copia incompleta dichiarata."
@@ -886,45 +911,48 @@ object PrivacyEngine {
             // desired. Hold rinfrescato finche un segnale vivo esiste;
             // a schermo bloccato puo essere l'unico segnale vero.
             val tickNow = System.currentTimeMillis()
-            val callSignal = callActive(ctx)
+            // Chiamata app silenziata/bloccata: il segnale audio da solo
+            // non conta come chiamata e non apre i sensori. Chiamata
+            // telefonica vera (Telecom) e hold da squillo passato contano.
+            val callSignal = phoneCallActive(ctx) ||
+                (audioCallActive(ctx) && !Store.suppressedAppCallActive(ctx))
             if (callSignal) ringHoldUntil =
                 maxOf(ringHoldUntil, AutomationPolicy.ringHoldUntil(tickNow))
             val callNow = AutomationPolicy.callDesired(callSignal, ringHoldUntil, tickNow)
             // Snapshot solo toggle globali prima prima modifica.
-            var snapshot = ensureSystemSnapshot(ctx, backend, config, declared,
+            val snapshot = ensureSystemSnapshot(ctx, backend, config, declared,
                 deferCapture = callNow)
             var snapshotProblem = ""
-            if (!snapshot.legacy && !snapshot.isCompleteNow && !callNow) {
-                // Vc27: snapshot incompleto NON blocca più ogni tick.
-                // Prima: return permanente, sistema riacceso restava acceso.
-                // Riprova snapshot al massimo ogni 60s, reconciliation continua.
-                val snapNow = System.currentTimeMillis()
-                if (snapNow - lastSnapshotRetryAt >= 60_000L) {
-                    lastSnapshotRetryAt = snapNow
-                    snapshot = captureCompleteSnapshot(ctx, backend, config, declared)
-                }
-                if (!snapshot.isCompleteNow) snapshotProblem =
+            if (!snapshot.legacy && !snapshot.isCompleteNow && !callNow &&
+                snapshot.createdAt > 0L) {
+                // Copia incompleta dichiarata, reconciliation continua, ma
+                // l'originale "come prima" NON viene mai sovrascritto in
+                // automatico: sostituzione solo da "Nuova copia" esplicita.
+                snapshotProblem =
                     "Copia di sicurezza incompleta: " +
                     snapshot.unknownGlobals.joinToString(", ") { it.label } +
                     " non leggibile. Sensori comunque ricontrollati e richiusi."
             }
             var desired = PrivacyRules.globalDesired(
-                config, declared, fg, callNow, dialer ?: fg,
+                config, declared, fg, callNow, ringHoldPkg ?: dialer ?: fg,
                 Store.navActivePkgs(ctx), setOfNotNull(dialer), noOpenPkgs(ctx)
             )
             // Vc30: hold squillo tiene TUTTI i sensori scelti app/Telefono
             // (microfono, fotocamera, posizione) anche a lockscreen,
             // dove foreground e segnali audio possono tacere.
-            val heldSensors = AutomationPolicy.activeHoldSensors(
-                ringHoldUntil, tickNow, ringHoldSensors)
-                .filter { config.globalEnabled(it) }
+            // Hold filtrato di nuovo: un'eccezione "mai automatico"
+            // aggiunta dopo lo squillo vale subito, anche in chiamata.
+            val heldSensors = PrivacyRules.callSensorsAllowed(
+                config, ringHoldPkg,
+                AutomationPolicy.activeHoldSensors(
+                    ringHoldUntil, tickNow, ringHoldSensors))
             if (heldSensors.isNotEmpty()) {
                 desired = desired.copy(sensors = desired.sensors +
                     heldSensors.associateWith {
                         "Chiamata/squillo a schermo bloccato: sensore scelto tenuto aperto"
                     })
             } else if (!AutomationPolicy.ringHoldActive(ringHoldUntil, tickNow)) {
-                ringHoldSensors = emptySet()
+                ringHoldSensors = emptySet(); ringHoldPkg = null
             }
             val desiredChanged = desired.sensors != lastDesiredSensors
             lastDesiredSensors = desired.sensors
@@ -1137,8 +1165,11 @@ object PrivacyEngine {
         }
         try {
             val config = Store.loadPrivacy(ctx)
-            // Prima cosa: automatizzazione spenta, anche se backend assente.
-            Store.savePrivacy(ctx, config.copy(enabled = false))
+            // Prima cosa: automatizzazione spenta di proposito, anche se
+            // backend assente. Selezionare un sensore dopo non la riaccende.
+            Store.savePrivacy(ctx, config.copy(
+                enabled = false, automationExplicitlyOff = true))
+            ringHoldUntil = 0L; ringHoldSensors = emptySet(); ringHoldPkg = null
             val snapshot = Store.privacySystemSnapshot(ctx)
                 ?: legacySnapshot(ctx, config)?.also { Store.savePrivacySystemSnapshot(ctx, it) }
             if (snapshot == null) {
@@ -1192,16 +1223,18 @@ object PrivacyEngine {
             }
 
             val current = Store.loadPrivacy(ctx)
+            // Selezione sensori azzerata: gli switch Home non dichiarano
+            // "spento" sensori rimessi come prima. L'utente riseleziona
+            // a mano; l'automatizzazione si riaccende solo dal suo
+            // interruttore in App.
             Store.savePrivacy(ctx, current.copy(
                 enabled = false,
+                automationExplicitlyOff = true,
                 backend = if (restoreRules || restoreExceptions) snapshot.backend else current.backend,
                 delaySec = if (restoreRules || restoreExceptions) snapshot.delaySec else current.delaySec,
-                globalCamera = if (restoreRules || restoreExceptions)
-                    snapshot.globalCamera else current.globalCamera,
-                globalMicrophone = if (restoreRules || restoreExceptions)
-                    snapshot.globalMicrophone else current.globalMicrophone,
-                globalLocation = if (restoreRules || restoreExceptions)
-                    snapshot.globalLocation else current.globalLocation,
+                globalCamera = false,
+                globalMicrophone = false,
+                globalLocation = false,
                 rules = if (restoreRules) snapshot.rules else current.rules,
                 exceptions = if (restoreExceptions) snapshot.exceptions else current.exceptions
             ))
@@ -1271,7 +1304,10 @@ object PrivacyEngine {
                     PrivPerm.MICROPHONE -> config.copy(globalMicrophone = selected)
                     PrivPerm.LOCATION -> config.copy(globalLocation = selected)
                 }.let {
-                    it.copy(enabled = it.managedSensors().isNotEmpty(),
+                    // Dopo Ripristina tutto lo switch è solo manuale:
+                    // non riaccende tutta l'automatizzazione.
+                    it.copy(enabled = SensorSwitchPolicy.automationAfterManual(
+                            it.automationExplicitlyOff, it.managedSensors().isEmpty()),
                         confirmed = true, globalConfirmed = true)
                 }
                 Store.savePrivacy(ctx, updated)
@@ -1319,80 +1355,6 @@ object PrivacyEngine {
         }
     }
 
-    /**
-     * Ricostruzione consensi guidata in blocco per snapshot vecchio o
-     * incompleto: concede i sensori dichiarati alle app scelte, verifica
-     * ogni app e salva prima lo stato attuale nello snapshot.
-     */
-    fun bulkGrantConsents(
-        ctx: Context,
-        selections: Map<String, Set<PrivPerm>>
-    ): PrivacyRestoreOutcome {
-        if (!tickBusy.compareAndSet(false, true)) {
-            return PrivacyRestoreOutcome(0,
-                listOf("Motore Tap Privacy occupato: riprova tra pochi secondi"), false)
-        }
-        try {
-            val config = Store.loadPrivacy(ctx)
-            Store.savePrivacy(ctx, config.copy(enabled = false))
-            val backend = PrivilegedExec.status(ctx, config).active
-            if (backend == null || backend == PrivBackend.MANUAL) {
-                val outcome = PrivacyRestoreOutcome(0,
-                    listOf("Aiuto telefono non pronto: completa la preparazione Shizuku/root in alto, poi riprova"), false)
-                Store.savePrivacyRestoreResult(ctx, outcome.simpleText())
-                return outcome
-            }
-            var ok = 0
-            val failures = mutableListOf<String>()
-            selections.toSortedMap().forEach { (pkg, perms) ->
-                perms.sortedBy { it.ordinal }.forEach { perm ->
-                    val key = GrantKey(pkg, perm)
-                    snapshotIfNeeded(ctx, key)
-                    if (PrivilegedExec.applyGrant(backend, key, true) &&
-                        verifyState(ctx, key, true)) {
-                        ok++
-                        logChange(ctx, key, true,
-                            "Ricostruzione consensi guidata in blocco", backend)
-                    } else {
-                        failures.add("${appLabel(ctx, pkg)} — ${perm.label.lowercase()} non verificato")
-                    }
-                }
-            }
-            // Consensi app senza toggle globale aperto resterebbero inutili:
-            // apri e verifica i sensori scelti, automatizzazione resta spenta.
-            selections.values.flatten().distinct().forEach { perm ->
-                if (applyGlobalVerified(ctx, backend, perm, true,
-                        "Ricostruzione consensi guidata")) ok++
-                else failures.add("${perm.label} globale — non verificato dal sistema")
-            }
-            Store.savePrivacyGranted(ctx, Store.privacyGranted(ctx).filter { key ->
-                selections[key.pkg]?.contains(key.perm) != true
-            }.toSet())
-            val complete = Store.privacySystemSnapshot(ctx)?.isCompleteNow == true
-            val outcome = PrivacyRestoreOutcome(ok, failures, complete)
-            val text = if (failures.isEmpty())
-                "Consensi ricostruiti ✓ $ok voci verificate. Automatizzazione spenta; " +
-                    "controlla le app scelte e riattiva Tap Privacy solo se vuoi."
-            else outcome.simpleText()
-            Store.savePrivacyRestoreResult(ctx, text)
-            lastBackendProblem = if (failures.isEmpty()) "" else text
-            return outcome
-        } finally {
-            tickBusy.set(false)
-        }
-    }
-
-    private fun logChange(ctx: Context, key: GrantKey, grant: Boolean, reason: String, backend: PrivBackend) {
-        val cfg = Store.loadPrivacy(ctx)
-        val label = (cfg.exceptions + cfg.rules).firstOrNull { it.pkg == key.pkg }?.label
-            ?.ifEmpty { key.pkg } ?: key.pkg
-        Store.addLog(ctx, LogEntry(
-            System.currentTimeMillis(), key.pkg,
-            if (grant) "GRANT" else "REVOKE",
-            "${key.perm.label} ${if (grant) "acceso" else "spento"}: $reason (${backend.label})",
-            label, kind = "privacy"
-        ))
-    }
 }
 
 class PrivacySwitchService : Service() {
@@ -1415,7 +1377,11 @@ class PrivacySwitchService : Service() {
                 thread {
                     try { PrivacyEngine.tick(this@PrivacySwitchService) }
                     catch (e: Throwable) {
-                    } finally { tickRunning.set(false) }
+                    } finally {
+                        tickRunning.set(false)
+                        // Notifica sempre dallo stato sistema appena letto.
+                        handler.post { updateForegroundNotification() }
+                    }
                 }
             } else {
                 skippedTicks++
@@ -1464,47 +1430,114 @@ class PrivacySwitchService : Service() {
         super.onDestroy()
     }
 
+    @Volatile private var lastNotificationText: String = ""
+
+    /** Titolo+testo veri: stato sistema, aiuto pronto, problema aperto. */
+    private fun notificationTitleText(): Pair<String, String> {
+        val config = Store.loadPrivacy(this)
+        val helperReady = PrivilegedExec.status(this, config).active != null &&
+            config.backend != PrivBackend.MANUAL
+        val managed = config.managedSensors()
+        val actual = Store.privacySystemState(this)
+        val key = ForegroundNotificationPolicy.statusKey(
+            automationEnabled = config.enabled && config.confirmed &&
+                config.globalConfirmed && config.backend != PrivBackend.MANUAL,
+            helperReady = helperReady,
+            managed = managed,
+            actual = actual,
+            problemPresent = PrivacyEngine.lastBackendProblem.isNotEmpty()
+        )
+        val locales = resources.configuration.locales
+        val systemLanguages = (0 until locales.size()).map { locales[it].language }
+            .ifEmpty { listOf(Locale.getDefault().language) }
+        val lang = I18n.resolve(Store.language(this), systemLanguages)
+        fun permName(perm: PrivPerm) = when (perm) {
+            PrivPerm.CAMERA -> I18n.text(lang, "Fotocamera", "Camera")
+            PrivPerm.MICROPHONE -> I18n.text(lang, "Microfono", "Microphone")
+            PrivPerm.LOCATION -> I18n.text(lang, "Posizione", "Location")
+        }
+        val onTitle = I18n.text(lang, "Tap Privacy attivo", "Tap Privacy is on")
+        val checkTitle = I18n.text(lang, "Tap Privacy: controlla", "Tap Privacy: check")
+        return when (key) {
+            "all_off" -> onTitle to I18n.text(lang,
+                "Sensori spenti · solo app scelte da te",
+                "Sensors off · only your chosen apps")
+            "some_open" -> onTitle to I18n.text(lang,
+                "Sensore acceso ora: %s · solo app scelte da te",
+                "Sensor on now: %s · only your chosen apps")
+                .format(ForegroundNotificationPolicy.openSensors(managed, actual)
+                    .joinToString(", ") { permName(it) })
+            "helper_not_ready" -> checkTitle to I18n.text(lang,
+                "Shizuku/root non pronto · i sensori possono restare come sono",
+                "Shizuku/root not ready · sensors may stay as they are")
+            "unknown" -> checkTitle to I18n.text(lang,
+                "Stato sensori non leggibile · controlla Tap Privacy",
+                "Sensor state can't be read · check Tap Privacy")
+            "no_sensors_managed" -> checkTitle to I18n.text(lang,
+                "Nessun sensore selezionato · scegline uno in Home",
+                "No sensor selected · pick one in Home")
+            "check_problem" -> checkTitle to I18n.text(lang,
+                "Controlla Tap Privacy: un sensore non ha seguito",
+                "Check Tap Privacy: a sensor did not follow")
+            else -> I18n.text(lang,
+                "Tap Privacy: automatizzazione spenta",
+                "Tap Privacy: automation off") to I18n.text(lang,
+                "Automatizzazione spenta · sensori come li hai lasciati",
+                "Automation off · sensors stay as you left them")
+        }
+    }
+
+    private fun buildForegroundNotification(): Notification {
+        val hideNotification = Store.hideForegroundNotification(this)
+        val channelId = ForegroundNotificationPolicy.channelId(hideNotification)
+        val nm = getSystemService(NotificationManager::class.java)
+        if (Build.VERSION.SDK_INT >= 26 && nm != null) {
+            val channel = NotificationChannel(
+                channelId, "Tap Privacy",
+                ForegroundNotificationPolicy.importance(hideNotification))
+            channel.setShowBadge(ForegroundNotificationPolicy.showBadge(hideNotification))
+            channel.lockscreenVisibility = if (hideNotification)
+                Notification.VISIBILITY_SECRET else Notification.VISIBILITY_PRIVATE
+            channel.setSound(null, null)
+            channel.enableVibration(false)
+            nm.createNotificationChannel(channel)
+        }
+        val (title, text) = notificationTitleText()
+        lastNotificationText = "$title\n$text"
+        val builder = if (Build.VERSION.SDK_INT >= 26)
+            Notification.Builder(this, channelId) else Notification.Builder(this)
+        return builder
+            .setContentTitle(title)
+            .setContentText(text)
+            .setSmallIcon(android.R.drawable.ic_lock_lock)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .setVisibility(if (hideNotification)
+                Notification.VISIBILITY_SECRET else Notification.VISIBILITY_PRIVATE)
+            .setPriority(if (hideNotification)
+                Notification.PRIORITY_MIN else Notification.PRIORITY_LOW)
+            .apply {
+                if (Build.VERSION.SDK_INT >= 31) setForegroundServiceBehavior(
+                    if (hideNotification) Notification.FOREGROUND_SERVICE_DEFERRED
+                    else Notification.FOREGROUND_SERVICE_IMMEDIATE)
+            }
+            .build()
+    }
+
+    private fun updateForegroundNotification() {
+        if (!running) return
+        try {
+            val (title, text) = notificationTitleText()
+            if ("$title\n$text" == lastNotificationText) return
+            val nm = getSystemService(NotificationManager::class.java) ?: return
+            nm.notify(77, buildForegroundNotification())
+        } catch (e: Throwable) { }
+    }
+
     private fun startForegroundNotification() {
         try {
-            val hideNotification = Store.hideForegroundNotification(this)
-            val channelId = ForegroundNotificationPolicy.channelId(hideNotification)
-            val nm = getSystemService(NotificationManager::class.java)
-            if (Build.VERSION.SDK_INT >= 26 && nm != null) {
-                val channel = NotificationChannel(
-                    channelId, "Tap Privacy",
-                    ForegroundNotificationPolicy.importance(hideNotification))
-                channel.setShowBadge(ForegroundNotificationPolicy.showBadge(hideNotification))
-                channel.lockscreenVisibility = if (hideNotification)
-                    Notification.VISIBILITY_SECRET else Notification.VISIBILITY_PRIVATE
-                channel.setSound(null, null)
-                channel.enableVibration(false)
-                nm.createNotificationChannel(channel)
-            }
-            val locales = resources.configuration.locales
-            val systemLanguages = (0 until locales.size()).map { locales[it].language }
-                .ifEmpty { listOf(Locale.getDefault().language) }
-            val lang = I18n.resolve(Store.language(this), systemLanguages)
-            val builder = if (Build.VERSION.SDK_INT >= 26)
-                Notification.Builder(this, channelId) else Notification.Builder(this)
-            val notif = builder
-                .setContentTitle(I18n.text(lang, "Tap Privacy attivo", "Tap Privacy is on"))
-                .setContentText(I18n.text(lang,
-                    "Sensori spenti · solo app scelte da te",
-                    "Sensors off · only your chosen apps"))
-                .setSmallIcon(android.R.drawable.ic_lock_lock)
-                .setOngoing(true)
-                .setOnlyAlertOnce(true)
-                .setShowWhen(false)
-                .setVisibility(if (hideNotification)
-                    Notification.VISIBILITY_SECRET else Notification.VISIBILITY_PRIVATE)
-                .setPriority(if (hideNotification)
-                    Notification.PRIORITY_MIN else Notification.PRIORITY_LOW)
-                .apply {
-                    if (Build.VERSION.SDK_INT >= 31) setForegroundServiceBehavior(
-                        if (hideNotification) Notification.FOREGROUND_SERVICE_DEFERRED
-                        else Notification.FOREGROUND_SERVICE_IMMEDIATE)
-                }
-                .build()
+            val notif = buildForegroundNotification()
             if (Build.VERSION.SDK_INT >= 34) {
                 startForeground(77, notif,
                     android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)

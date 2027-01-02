@@ -40,18 +40,45 @@ data class PrivacySystemSnapshot(
         get() = complete && !legacy && unknownGlobals.isEmpty() &&
             entries.all { PrivacySnapshotCodec.validEntry(it) }
 
-    fun summary(): String {
-        val date = if (createdAt > 0)
-            SimpleDateFormat("d MMMM yyyy HH:mm", Locale.ITALIAN).format(Date(createdAt))
-        else "data non nota"
-        val restored = if (restoredAt > 0) " Già rimessa il " +
-            SimpleDateFormat("d MMMM yyyy HH:mm", Locale.ITALIAN).format(Date(restoredAt)) + "."
+    /**
+     * Testo vero sui consensi: la copia automatica salva i sensori
+     * globali; consensi app solo se presenti davvero nella copia
+     * (vecchia/importata). Mai promettere consensi non salvati.
+     */
+    fun summary(lang: String = "it"): String {
+        val locale = when (lang) {
+            "it" -> Locale.ITALIAN; "es" -> Locale("es"); "fr" -> Locale.FRENCH
+            "de" -> Locale.GERMAN; "pt" -> Locale("pt"); else -> Locale.ENGLISH
+        }
+        fun fmt(at: Long) = SimpleDateFormat("d MMMM yyyy HH:mm", locale).format(Date(at))
+        val date = if (createdAt > 0) fmt(createdAt)
+            else I18n.text(lang, "data non nota", "unknown date")
+        val restored = if (restoredAt > 0)
+            I18n.text(lang, " Già rimessa il %s.", " Already restored on %s.")
+                .format(fmt(restoredAt))
         else ""
-        return if (isCompleteNow)
-            "Copia di sicurezza completa del $date: posso rimettere sensori e consensi di $appCount app.$restored"
+        val consents = if (entries.isEmpty())
+            I18n.text(lang,
+                " Nessun consenso app salvato: Tap Privacy non tocca i permessi delle app.",
+                " No app consents saved: Tap Privacy does not touch app permissions.")
         else
-            "Copia vecchia e incompleta ($date): posso rimettere solo ${entries.size} consensi salvati. " +
-            "Per gli altri usa “Rimetti consensi a più app” qui sotto.$restored"
+            I18n.text(lang,
+                " Più %d consensi salvati di %d app.",
+                " Plus %d saved consents from %d apps.")
+                .format(entries.size, appCount)
+        return if (isCompleteNow)
+            I18n.text(lang,
+                "Copia di sicurezza completa del %s: posso rimettere i sensori globali come erano.",
+                "Complete safety copy from %s: I can restore the global sensors as they were.")
+                .format(date) + consents + restored
+        else
+            I18n.text(lang,
+                "Copia vecchia o incompleta (%s): posso rimettere solo i sensori noti.",
+                "Old or incomplete copy (%s): I can restore only the known sensors.")
+                .format(date) + consents +
+            I18n.text(lang,
+                " I consensi mai salvati non posso inventarli.",
+                " Consents never saved cannot be invented.") + restored
     }
 }
 
@@ -81,8 +108,8 @@ data class PrivacyRestoreOutcome(
         val extra = if (failures.size > shown.size)
             "\n…e altre ${failures.size - shown.size} voci da sistemare." else ""
         val incomplete = if (!completeSnapshot)
-            "\nLa copia è vecchia e incompleta: i consensi mai salvati non posso inventarli. " +
-            "Usa “Rimetti consensi a più app” e scegli le app in blocco." else ""
+            "\nLa copia è vecchia o incompleta: il ripristino copre solo sensori noti " +
+            "e consensi davvero salvati; quelli mai salvati non posso inventarli." else ""
         val details = if (shown.isEmpty()) "" else
             "\nResta da sistemare:\n" + shown.joinToString("\n") { "• $it" } + extra
         return "Rimesso solo in parte: $okCount voci controllate, ${failures.size} non riuscite. " +

@@ -89,6 +89,7 @@ class MainActivity : Activity() {
     private val sensorIconViews = mutableMapOf<PrivPerm, TextView>()
     private val sensorSwitchViews = mutableMapOf<PrivPerm, Switch>()
     private val pendingSensorGeneration = mutableMapOf<PrivPerm, Int>()
+    private var problemView: TextView? = null
     private var suppressSensorSwitch = false
     private val liveSensorLoop = object : Runnable {
         override fun run() {
@@ -519,7 +520,10 @@ class MainActivity : Activity() {
             } catch (e: Throwable) { }
             handler.post {
                 refreshingSensors = false
-                if (tab == "home") updateSensorStateViews(Store.privacySystemState(this))
+                if (tab == "home") {
+                    updateSensorStateViews(Store.privacySystemState(this))
+                    updateProblemView()
+                }
             }
         }
     }
@@ -840,6 +844,37 @@ class MainActivity : Activity() {
         return state to status
     }
 
+    /** Problema vero in Home: aiuto morto o errore motore, mai nascosto. */
+    private fun currentProblemText(): String {
+        val config = Store.loadPrivacy(this)
+        val (state, _) = setupState()
+        val ready = PrivacySetup.ready(state)
+        val system = Store.privacySystemState(this)
+        if (config.enabled && !ready) {
+            val states = PrivPerm.values().joinToString(", ") { perm ->
+                permLabel(perm) + " " + when (system[perm]) {
+                    true -> t("Acceso", "On")
+                    false -> t("Spento verificato", "Off, verified")
+                    null -> t("Non riesco a leggere", "Can't read it")
+                }
+            }
+            return "⚠️ " + t("Problema da controllare", "Problem to check") + "\n" +
+                t("Automatizzazione ferma: Shizuku/root non pronto. Sensori ora: %s",
+                    "Automation is stopped: Shizuku/root is not ready. Sensors now: %s")
+                    .format(states)
+        }
+        val problem = PrivacyEngine.lastBackendProblem
+        if (config.enabled && problem.isNotEmpty())
+            return "⚠️ " + t("Problema da controllare", "Problem to check") + "\n" + problem
+        return ""
+    }
+    private fun updateProblemView() {
+        val view = problemView ?: return
+        val text = currentProblemText()
+        view.text = text
+        view.visibility = if (text.isEmpty()) View.GONE else View.VISIBLE
+    }
+
     private fun renderHome() {
         val config = Store.loadPrivacy(this)
         val (state, status) = setupState()
@@ -873,6 +908,10 @@ class MainActivity : Activity() {
             try { startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) } catch (e: Exception) { toast(t("Apri Impostazioni → Accesso utilizzo", "Open Settings → Usage access")) }
         })
         body.addView(prep)
+        problemView = sub(currentProblemText()).apply {
+            if (text.isEmpty()) visibility = View.GONE
+        }
+        body.addView(problemView)
 
         // 2) Toggle collegamento sensori: switch accendi/spegni reali
         val tog = card()
@@ -888,10 +927,18 @@ class MainActivity : Activity() {
         )
         PrivPerm.values().forEach { perm ->
             tog.addView(sensorRow(perm, labels[perm]!!, system[perm],
-                config.globalEnabled(perm) && config.enabled) { on ->
+                config.globalEnabled(perm) &&
+                    (config.enabled || config.automationExplicitlyOff)) { on ->
                 sensorSwitch(perm, on)
             })
         }
+        tog.addView(sub(
+            if (config.enabled) t(
+                "Automatizzazione attiva: le app scelte richiamano i sensori.",
+                "Automation on: chosen apps recall sensors.")
+            else t(
+                "Automatizzazione spenta: i sensori si muovono solo con gli switch qui sopra. Riaccendila in App.",
+                "Automation off: sensors move only with the switches above. Turn automation on in Apps.")))
         tog.addView(btn(t("Prova toggle ora", "Test toggles now")) {
             work(t("Prova toggle in corso…", "Testing toggles…")) { PrivacyEngine.testToggle(this) }
         })
@@ -1134,6 +1181,34 @@ class MainActivity : Activity() {
         head.addView(sub(t(
             "Solo le app scelte da te richiamano i sensori all'apertura.",
             "Only apps you choose recall sensors when opened.")))
+        head.addView(switchRow(
+            t("Automatizzazione app scelte", "Chosen-app automation"),
+            t("Richiamano i sensori per le app scelte da te. Dopo Ripristina tutto resta spenta finché non la riaccendi qui.",
+              "Recalls sensors for your chosen apps. After Restore everything it stays off until you turn it on here."),
+            config.enabled) { on ->
+            val c = Store.loadPrivacy(this)
+            if (on && !SensorSwitchPolicy.canEnableAutomation(c.managedSensors().isEmpty())) {
+                toast(t("Scegli prima un sensore in Home", "Pick a sensor in Home first"))
+                render()
+            } else {
+                Store.savePrivacy(this, c.copy(
+                    enabled = on, automationExplicitlyOff = !on,
+                    confirmed = true, globalConfirmed = true))
+                PrivacySwitchService.sync(this)
+            }
+        })
+        head.addView(switchRow(
+            t("Telefono: microfono in chiamata", "Phone: microphone on calls"),
+            t("Automatico anche se Telefono non è tra le app scelte. Spegnilo per usare solo le app scelte da te.",
+              "Automatic even if Phone is not a chosen app. Turn it off to use only your chosen apps."),
+            config.phoneAutomation) { on ->
+            val c = Store.loadPrivacy(this)
+            Store.savePrivacy(this, c.copy(phoneAutomation = on))
+            PrivacySwitchService.sync(this)
+        })
+        head.addView(sub(t(
+            "Navigazione in background (Maps a schermo spento) richiede l'accesso notifiche: Tap Privacy legge solo la categoria della notifica, mai il contenuto.",
+            "Background navigation (Maps with screen off) needs notification access: Tap Privacy reads only the notification category, never its content.")))
         body.addView(head)
 
         // App scelte: compatte e richiudibili, mai lista infinita aperta.
@@ -2202,7 +2277,8 @@ class MainActivity : Activity() {
             throw IllegalStateException(t("Snapshot non salvato", "Snapshot not saved"))
         val config = Store.loadPrivacy(this)
         Store.savePrivacy(this, config.copy(
-            enabled = false, backend = snapshot.backend, delaySec = snapshot.delaySec,
+            enabled = false, automationExplicitlyOff = true,
+            backend = snapshot.backend, delaySec = snapshot.delaySec,
             confirmed = true, rules = snapshot.rules,
             globalCamera = snapshot.globalCamera,
             globalMicrophone = snapshot.globalMicrophone,
@@ -2423,7 +2499,7 @@ class MainActivity : Activity() {
 
         val restore = card()
         restore.addView(title(t("Ripristino e backup", "Restore and backup")))
-        restore.addView(sub(snapshot?.summary() ?: t(
+        restore.addView(sub(snapshot?.summary(lang) ?: t(
             "Nessuna copia di sicurezza ancora: nasce da sola prima della prima modifica, oppure creala ora.",
             "No safety copy yet: it is created before the first change, or create it now.")))
         restore.addView(sub(t(
@@ -2431,8 +2507,8 @@ class MainActivity : Activity() {
             "Chosen apps saved: ${config.rules.size} · Exceptions: ${config.exceptions.size}. Backup contains snapshot and rules; after import automation stays off until you turn it on.")))
         restore.addView(btn(t("Ripristina tutto come prima", "Restore everything"), primary = true) {
             confirm(t("Ripristina tutto?", "Restore everything?"),
-                t("Automatizzazione spenta, poi rimetto toggle e consensi app della copia e verifico dal sistema.",
-                  "Automation off, then I restore toggles and app consents from the copy and verify from the system."),
+                t("Automatizzazione spenta, poi rimetto i sensori globali e gli eventuali consensi salvati nella copia e verifico dal sistema.",
+                  "Automation off, then I restore the global sensors and any consents saved in the copy, and verify from the system."),
                 t("Ripristina", "Restore")) {
                 work(t("Ripristino in corso…", "Restoring…")) {
                     val out = PrivacyEngine.restoreAll(this)
@@ -2441,7 +2517,16 @@ class MainActivity : Activity() {
             }
         })
         restore.addView(btn(t("Nuova copia di sicurezza ora", "New safety copy now")) {
-            work(t("Creo copia…", "Creating copy…")) { PrivacyEngine.captureSnapshotNow(this) }
+            if (snapshot == null) {
+                work(t("Creo copia…", "Creating copy…")) { PrivacyEngine.captureSnapshotNow(this) }
+            } else {
+                confirm(t("Sostituire la copia di sicurezza?", "Replace the safety copy?"),
+                    t("La copia attuale viene sostituita dai sensori come sono ora. La copia originale come-prima andrà persa.",
+                      "The current copy is replaced by the sensors as they are now. The original as-before copy will be lost."),
+                    t("Sostituisci copia", "Replace copy")) {
+                    work(t("Creo copia…", "Creating copy…")) { PrivacyEngine.captureSnapshotNow(this) }
+                }
+            }
         })
         restore.addView(rowBtns(
             btn(t("Esporta backup", "Export backup")) { exportBackup() },
@@ -2637,7 +2722,7 @@ class MainActivity : Activity() {
                                 toast(t("Import non riuscito: ", "Import failed: ") + parsed.second)
                             } else {
                                 confirm(t("Importare backup?", "Import backup?"),
-                                    snapshot.summary() + "\n" + t(
+                                    snapshot.summary(lang) + "\n" + t(
                                         "Regole app scelte: ${snapshot.rules.size} · Eccezioni: ${snapshot.exceptions.size}. Sostituisco snapshot e regole attuali; automatizzazione resta spenta.",
                                         "Chosen-app rules: ${snapshot.rules.size} · Exceptions: ${snapshot.exceptions.size}. I replace current snapshot and rules; automation stays off."),
                                     t("Importa", "Import")) {

@@ -48,8 +48,8 @@ object BuildInfo {
     const val STABLE_CHANNEL = false
     const val CHANNEL = "beta"
     const val CHANNEL_MARKER = "privacy-channel:beta"
-    const val VERSION_CODE = 30
-    const val VERSION_LABEL = "0.7.0-beta vc30"
+    const val VERSION_CODE = 33
+    const val VERSION_LABEL = "0.7.1-beta vc33"
 }
 
 /**
@@ -66,6 +66,47 @@ object ForegroundNotificationPolicy {
     fun importance(hidden: Boolean): Int = if (hidden) IMPORTANCE_MIN else IMPORTANCE_LOW
     fun showBadge(hidden: Boolean): Boolean = !hidden
     fun keepsServiceForeground(hidden: Boolean): Boolean = true
+
+    /**
+     * Stato vero per notifica e Home, da stato sistema letto davvero.
+     * Mai "sensori spenti" se un sensore gestito è aperto, non leggibile,
+     * l'aiuto Shizuku/root è morto o c'è un problema non risolto.
+     */
+    fun statusKey(
+        automationEnabled: Boolean,
+        helperReady: Boolean,
+        managed: Set<PrivPerm>,
+        actual: Map<PrivPerm, Boolean?>,
+        problemPresent: Boolean
+    ): String = when {
+        !automationEnabled -> "automation_off"
+        !helperReady -> "helper_not_ready"
+        managed.isEmpty() -> "no_sensors_managed"
+        managed.any { actual[it] == null } -> "unknown"
+        managed.any { actual[it] == true } -> "some_open"
+        problemPresent -> "check_problem"
+        else -> "all_off"
+    }
+    fun openSensors(managed: Set<PrivPerm>, actual: Map<PrivPerm, Boolean?>): List<PrivPerm> =
+        PrivPerm.values().filter { it in managed && actual[it] == true }
+}
+
+/** Navigazione in background: segnale reale = notifica ongoing di navigazione. */
+object NavigationPolicy {
+    fun isNavigation(category: String?, ongoing: Boolean): Boolean =
+        ongoing && (category == "navigation" || category == "transport")
+    const val MAX_AGE_MS = 12L * 60 * 60 * 1000
+    fun active(savedAt: Long, now: Long): Boolean =
+        savedAt > 0L && now - savedAt in 0..MAX_AGE_MS
+}
+
+/** Snapshot "come prima": l'originale non si sovrascrive da solo. */
+object SnapshotPolicy {
+    /** Cattura automatica solo se non esiste ancora nessuna copia. */
+    fun shouldAutoCapture(existingExists: Boolean): Boolean = !existingExists
+    /** Sostituzione solo su richiesta esplicita dell'utente. */
+    fun shouldReplace(existingExists: Boolean, explicitUserRequest: Boolean): Boolean =
+        !existingExists || explicitUserRequest
 }
 
 /** Aggiornamento GitHub trovato: solo release beta più nuove, mai downgrade. */
@@ -92,8 +133,16 @@ object UpdatePolicy {
         auto && (lastCheckMs <= 0L || nowMs - lastCheckMs >= AUTO_CHECK_INTERVAL_MS)
     fun versionCodeOf(text: String): Int? =
         Regex("""vc(\d+)""").find(text)?.groupValues?.get(1)?.toIntOrNull()
+    // Nomi beta reali: quello pubblicato (TapPrivacy-beta-0.6.9-vc28.apk)
+    // e quello prodotto da build.sh (TapPrivacy-0.7.1-beta-vc33.apk).
+    // Un asset stable senza marcatore beta non è un aggiornamento beta.
     fun isBetaAsset(name: String): Boolean =
-        Regex("""^TapPrivacy-beta-[0-9.]+-vc\d+\.apk$""").matches(name)
+        Regex("""^TapPrivacy-(?:beta-[0-9.]+|[0-9.]+-beta)-vc\d+\.apk$""").matches(name)
+    fun betaVersionName(assetName: String): String {
+        val core = assetName.removePrefix("TapPrivacy-").removeSuffix(".apk")
+            .substringBeforeLast("-vc").removePrefix("beta-")
+        return if (core.endsWith("-beta")) core else "$core-beta"
+    }
     fun shaOf(digest: String?, body: String?): String {
         val fromDigest = digest.orEmpty().removePrefix("sha256:").trim().lowercase()
         if (Regex("^[0-9a-f]{64}$").matches(fromDigest)) return fromDigest
@@ -123,8 +172,7 @@ object UpdatePolicy {
                 if (size <= 0L || size > MAX_APK_BYTES) continue
                 val info = UpdateInfo(
                     tag = tag,
-                    versionName = name.removePrefix("TapPrivacy-beta-").removeSuffix(".apk")
-                        .substringBeforeLast("-vc") + "-beta",
+                    versionName = betaVersionName(name),
                     versionCode = vc, assetName = name, downloadUrl = url,
                     sizeBytes = size,
                     sha256 = shaOf(asset["digest"] as? String, body),
@@ -160,6 +208,14 @@ object SensorSwitchPolicy {
     /** Comando manuale immediato: mai ritardo chiusura automatizzazione. */
     const val MANUAL_DELAY_MS = 0L
     fun pendingKey(selected: Boolean): String = if (selected) "turning_off" else "turning_on"
+    /**
+     * Dopo "Ripristina tutto" (o spegnimento esplicito) selezionare un
+     * sensore lo spegne a mano e NON riaccende tutta l'automatizzazione:
+     * quella si riaccende solo dal suo interruttore in App.
+     */
+    fun automationAfterManual(explicitlyOff: Boolean, managedEmpty: Boolean): Boolean =
+        !explicitlyOff && !managedEmpty
+    fun canEnableAutomation(managedEmpty: Boolean): Boolean = !managedEmpty
 }
 
 /** Stato sensore semplice da mostrare grande in Home, senza gergo tecnico. */
@@ -505,7 +561,11 @@ data class PrivacyConfig(
     // Eccezioni: campi true = sensore mai aperto automaticamente per quell'app.
     val exceptions: List<PrivacyRule> = emptyList(),
     // Telefono automatico di base: solo microfono, disattivabile in App.
-    val phoneAutomation: Boolean = true
+    val phoneAutomation: Boolean = true,
+    // Automatizzazione spenta di proposito (Ripristina tutto, import
+    // backup o suo interruttore): lo switch sensore manuale non la
+    // riaccende da solo.
+    val automationExplicitlyOff: Boolean = false
 ) {
     fun globalEnabled(perm: PrivPerm): Boolean = when (perm) {
         PrivPerm.CAMERA -> globalCamera
@@ -865,18 +925,26 @@ object PrivacyRules {
         callPkg: String? = foregroundPkg
     ): Map<GrantKey, String> {
         if (!config.enabled || config.backend == PrivBackend.MANUAL) return emptyMap()
+        val exceptions = dedupeRules(config.exceptions).associateBy { it.pkg }
+        fun blocked(pkg: String, perm: PrivPerm) =
+            exceptions[pkg]?.perms()?.contains(perm) == true
         val out = mutableMapOf<GrantKey, String>()
         for (rule in dedupeRules(config.rules)) {
             if (rule.pkg == foregroundPkg) {
-                rule.perms().forEach { out[GrantKey(rule.pkg, it)] = "App in primo piano" }
+                rule.perms().filter { !blocked(rule.pkg, it) }
+                    .forEach { out[GrantKey(rule.pkg, it)] = "App in primo piano" }
             }
             // Eccezione chiamata solo per app coinvolta (in primo piano o
             // app della chiamata), mai per tutte le regole in background.
+            // "Mai automatico" vale anche in chiamata.
             if (callActive && rule.exceptionCall && (rule.pkg == foregroundPkg || rule.pkg == callPkg)) {
-                if (rule.microphone) out[GrantKey(rule.pkg, PrivPerm.MICROPHONE)] = "Chiamata in corso"
-                if (rule.camera) out[GrantKey(rule.pkg, PrivPerm.CAMERA)] = "Chiamata in corso"
+                if (rule.microphone && !blocked(rule.pkg, PrivPerm.MICROPHONE))
+                    out[GrantKey(rule.pkg, PrivPerm.MICROPHONE)] = "Chiamata in corso"
+                if (rule.camera && !blocked(rule.pkg, PrivPerm.CAMERA))
+                    out[GrantKey(rule.pkg, PrivPerm.CAMERA)] = "Chiamata in corso"
             }
-            if (rule.exceptionNav && rule.location && rule.pkg in navPkgs) {
+            if (rule.exceptionNav && rule.location && rule.pkg in navPkgs &&
+                !blocked(rule.pkg, PrivPerm.LOCATION)) {
                 out[GrantKey(rule.pkg, PrivPerm.LOCATION)] = "Navigazione attiva"
             }
         }
@@ -908,11 +976,11 @@ object PrivacyRules {
         val chosen = dedupeRules(config.rules).associateBy { it.pkg }
         val sensors = mutableMapOf<PrivPerm, String>()
         fun blocked(pkg: String, perm: PrivPerm) = exceptions[pkg]?.perms()?.contains(perm) == true
-        fun add(pkg: String?, perms: Collection<PrivPerm>, reason: String, ignoreException: Boolean = false) {
+        fun add(pkg: String?, perms: Collection<PrivPerm>, reason: String) {
             if (pkg == null || !isValidPackage(pkg) || pkg == "it.privacy.app") return
             perms.forEach { perm ->
                 if (!config.globalEnabled(perm)) return@forEach
-                if (!ignoreException && blocked(pkg, perm)) return@forEach
+                if (blocked(pkg, perm)) return@forEach
                 val label = chosen[pkg]?.label?.ifEmpty { pkg } ?: exceptions[pkg]?.label?.ifEmpty { pkg } ?: pkg
                 sensors.putIfAbsent(perm, "$reason: $label")
             }
@@ -936,12 +1004,12 @@ object PrivacyRules {
             val rule = target?.let { chosen[it] }
             // Priorità chiamata: microfono subito. Fotocamera solo se
             // l'utente l'ha scelta per quell'app; posizione mai per chiamata.
-            if (config.phoneAutomation || rule?.microphone == true)
-                add(target, setOf(PrivPerm.MICROPHONE), "Chiamata in corso", ignoreException = true)
+            // "Mai automatico" vale anche in chiamata, e l'automatizzazione
+            // Telefono vale solo per il Telefono, non per qualsiasi app.
+            if ((isDialer(target) && config.phoneAutomation) || rule?.microphone == true)
+                add(target, setOf(PrivPerm.MICROPHONE), "Chiamata in corso")
             if (rule?.camera == true)
-                add(target, setOf(PrivPerm.CAMERA), "Chiamata in corso", ignoreException = true)
-            if (config.globalMicrophone && (config.phoneAutomation || rule?.microphone == true))
-                sensors.putIfAbsent(PrivPerm.MICROPHONE, "Chiamata in corso")
+                add(target, setOf(PrivPerm.CAMERA), "Chiamata in corso")
         }
         // Navigazione: solo app scelta dall'utente con posizione attiva.
         navPkgs.forEach { pkg ->
@@ -951,6 +1019,29 @@ object PrivacyRules {
         }
         // Mai grant/revoke per-app: grants sempre vuoto.
         return GlobalDesired(emptyMap(), sensors)
+    }
+
+    /**
+     * Sensori apribili allo squillo per un'app: solo gestiti globalmente,
+     * mai quelli in eccezione "mai automatico" per quell'app. Package
+     * sconosciuto (Telefono non risolto): se esiste un'eccezione per un
+     * package Telefono/dialer, non aprire nulla alla cieca.
+     */
+    fun callSensorsAllowed(
+        config: PrivacyConfig,
+        pkg: String?,
+        sensors: Set<PrivPerm>
+    ): Set<PrivPerm> {
+        val exceptions = dedupeRules(config.exceptions)
+        val blocked: Set<PrivPerm> = if (pkg != null) {
+            exceptions.firstOrNull { it.pkg == pkg }?.perms()?.toSet().orEmpty()
+        } else {
+            exceptions.filter {
+                it.pkg.contains("dialer") || it.pkg.contains("telecom") ||
+                    it.pkg.contains("emergency")
+            }.flatMap { it.perms() }.toSet()
+        }
+        return sensors.filter { config.globalEnabled(it) && it !in blocked }.toSet()
     }
 
     /**

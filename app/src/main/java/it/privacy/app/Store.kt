@@ -104,7 +104,8 @@ object Store {
             globalLocation = bool(p, "privGlobalLocation", true),
             globalConfirmed = bool(p, "privGlobalConfirmed", false),
             exceptions = parseRules("privExceptions"),
-            phoneAutomation = bool(p, "privPhoneAutomation", true)
+            phoneAutomation = bool(p, "privPhoneAutomation", true),
+            automationExplicitlyOff = bool(p, "privAutomationExplicitOff", false)
         )
     }
 
@@ -130,6 +131,7 @@ object Store {
             .putBoolean("privGlobalConfirmed", c.globalConfirmed)
             .putString("privExceptions", encode(c.exceptions))
             .putBoolean("privPhoneAutomation", c.phoneAutomation)
+            .putBoolean("privAutomationExplicitOff", c.automationExplicitlyOff)
             .commit()
     }
 
@@ -293,15 +295,16 @@ object Store {
     fun setRootVerified(ctx: Context, v: Boolean) =
         prefs(ctx).edit().putBoolean("privRootVerified", v).commit()
 
-    // App con navigazione attiva, da notifiche ongoing categoria navigation/transport.
+    // App con navigazione attiva, da notifiche ongoing categoria
+    // navigation/transport (solo metadati, contenuto mai letto).
     fun navActivePkgs(ctx: Context): Set<String> {
         val now = System.currentTimeMillis()
-        val maxAge = 12L * 3600 * 1000
         return list(prefs(ctx), "privNavPkgs").mapNotNull { line ->
             val pkg = line.substringBeforeLast(":", line)
             val time = line.substringAfterLast(":", "").toLongOrNull()
             // Voci vecchie senza data o scadute non tengono la posizione accesa.
-            if (time != null && now - time in 0..maxAge && PrivacyRules.isValidPackage(pkg)) pkg else null
+            if (time != null && NavigationPolicy.active(time, now) &&
+                PrivacyRules.isValidPackage(pkg)) pkg else null
         }.toSet()
     }
 
@@ -315,6 +318,36 @@ object Store {
 
     fun clearNavActive(ctx: Context) =
         prefs(ctx).edit().remove("privNavPkgs").commit()
+
+    /** Riconciliazione da notifiche attive vere (listener collegato). */
+    fun replaceNavActive(ctx: Context, pkgs: Set<String>) = synchronized(lock) {
+        val now = System.currentTimeMillis()
+        val clean = pkgs.filter { PrivacyRules.isValidPackage(it) }.take(20)
+        prefs(ctx).edit().putString("privNavPkgs",
+            clean.joinToString("\n") { "$it:$now" }).commit()
+    }
+
+    // Chiamata app silenziata/bloccata dal filtro: finché squilla, il
+    // solo segnale audio non apre i sensori.
+    fun suppressAppCall(ctx: Context, pkg: String) = synchronized(lock) {
+        if (!PrivacyRules.isValidPackage(pkg)) return@synchronized
+        prefs(ctx).edit()
+            .putString("privSuppressedCallPkg", pkg)
+            .putLong("privSuppressedCallUntil",
+                System.currentTimeMillis() + AppCallRules.SUPPRESS_MS)
+            .commit()
+    }
+    fun clearSuppressedAppCall(ctx: Context, pkg: String? = null) = synchronized(lock) {
+        val current = str(prefs(ctx), "privSuppressedCallPkg")
+        if (pkg == null || current == pkg) {
+            prefs(ctx).edit().remove("privSuppressedCallPkg")
+                .remove("privSuppressedCallUntil").commit()
+        }
+    }
+    fun suppressedAppCallActive(ctx: Context): Boolean {
+        val until = long(prefs(ctx), "privSuppressedCallUntil", 0L)
+        return AppCallRules.suppressionActive(until, System.currentTimeMillis())
+    }
 
     fun clearPrivacyLog(ctx: Context) = clearKindLog(ctx, "privacy")
 

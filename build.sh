@@ -18,13 +18,17 @@ KOTLINC="${KOTLINC:-$(command -v kotlinc || true)}"
 CHANNEL="${CHANNEL:-beta}"
 case "$CHANNEL" in beta|stable) ;; *) echo "CHANNEL deve essere beta o stable" >&2; exit 1;; esac
 if [ "$CHANNEL" = stable ]; then
-  VERSION_CODE="${VERSION_CODE:-31}"
-  VERSION_NAME="${VERSION_NAME:-1.0.2}"
+  VERSION_CODE="${VERSION_CODE:-32}"
+  VERSION_NAME="${VERSION_NAME:-1.0.3}"
 else
-  VERSION_CODE="${VERSION_CODE:-30}"
-  VERSION_NAME="${VERSION_NAME:-0.7.0-beta}"
+  VERSION_CODE="${VERSION_CODE:-33}"
+  VERSION_NAME="${VERSION_NAME:-0.7.1-beta}"
 fi
-OUT="${OUT_APK:-$SCRIPT_DIR/TapPrivacy-$VERSION_NAME-vc$VERSION_CODE.apk}"
+if [ "$CHANNEL" = beta ]; then
+  OUT="${OUT_APK:-$SCRIPT_DIR/TapPrivacy-beta-${VERSION_NAME%-beta}-vc$VERSION_CODE.apk}"
+else
+  OUT="${OUT_APK:-$SCRIPT_DIR/TapPrivacy-$VERSION_NAME-vc$VERSION_CODE.apk}"
+fi
 export PATH="$JAVA_HOME/bin:$PATH"
 # INTERNET mai nei sorgenti: beta la inietta solo nel manifest di staging,
 # stable resta senza (verificato nell'APK finale).
@@ -78,6 +82,14 @@ assert 'ForegroundTracker' in engine and 'callAudioActive' in engine and 'openRe
 assert 'onIncomingRing' in engine and 'ringHoldActive' in engine and 'RING_HOLD_MS' in (Path(os.environ['SCRIPT_DIR'])/'app/src/main/java/it/privacy/app/PrivacyRules.kt').read_text()
 assert 'onIncomingRing' in (Path(os.environ['SCRIPT_DIR'])/'app/src/main/java/it/privacy/app/ScreeningService.kt').read_text()
 assert 'WAKE_LOCK' in (Path(os.environ['SCRIPT_DIR'])/'app/src/main/AndroidManifest.xml').read_text()
+rules=(Path(os.environ['SCRIPT_DIR'])/'app/src/main/java/it/privacy/app/PrivacyRules.kt').read_text()
+assert 'fun statusKey' in rules and 'helper_not_ready' in rules and 'ignoreException' not in rules
+assert 'NavigationPolicy' in rules and 'SnapshotPolicy' in rules
+assert 'updateForegroundNotification' in engine and 'bulkGrantConsents' not in engine
+listener=(Path(os.environ['SCRIPT_DIR'])/'app/src/main/java/it/privacy/app/PrivateNotificationListener.kt').read_text()
+assert listener.index('handleAppCall(sbn, pkg)') < listener.index('handleRingTrigger(sbn, pkg')
+assert 'handleNavigation' in listener and 'setNavActive' in listener
+assert 'phoneAutomation) { on ->' in main and 'Chosen-app automation' in main
 print('Layout Home/Altro/tasti + switch manuale + preload App/Registro/lingua + tema immersive + insets attach + update beta OK')
 PYEOF
 grep -q 'privacy-channel:beta' "$SCRIPT_DIR/app/src/main/java/it/privacy/app/PrivacyRules.kt"
